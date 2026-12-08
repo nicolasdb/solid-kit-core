@@ -91,6 +91,19 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/**
+ * An app's link is drawn as a link only when following it goes to a page or
+ * a mail: a href of javascript: or data: would run in the app's origin.
+ * Relative addresses resolve against the page, so they pass as http(s).
+ */
+function safeHref(href: string): boolean {
+  try {
+    return ["http:", "https:", "mailto:"].includes(new URL(href, document.baseURI).protocol);
+  } catch {
+    return false;
+  }
+}
+
 const PROPS = ["webId", "name", "identities", "links", "todo", "prompt", "signInLabel"] as const;
 
 // Importing the package must not throw where there is no DOM (a server, a
@@ -149,7 +162,7 @@ export class SolidAccount extends Base implements SolidAccountProps {
     this.#listening?.abort();
     this.#listening = new AbortController();
     const { signal } = this.#listening;
-    // A menu, not a disclosure: a click elsewhere or Escape closes it.
+    // A menu, not a disclosure: a click elsewhere, Escape or tabbing out closes it.
     document.addEventListener(
       "click",
       (e) => {
@@ -165,6 +178,26 @@ export class SolidAccount extends Base implements SolidAccountProps {
         if (e.key !== "Escape" || !menu?.open) return;
         menu.open = false;
         menu.querySelector("summary")?.focus();
+      },
+      { signal },
+    );
+    // Only when focus went somewhere known outside: a null relatedTarget is
+    // focus leaving the window, or a redraw dropping the focused button.
+    this.addEventListener(
+      "focusout",
+      (e) => {
+        const menu = this.#menu();
+        const to = e.relatedTarget;
+        if (menu?.open && to instanceof Node && !this.contains(to)) menu.open = false;
+      },
+      { signal },
+    );
+    // Another tab signed in or forgot a WebID: the list follows. A null key is
+    // localStorage cleared.
+    window.addEventListener(
+      "storage",
+      (e) => {
+        if (this.#identities && (e.key === null || e.key === this.#identities.key)) this.#render();
       },
       { signal },
     );
@@ -219,12 +252,18 @@ export class SolidAccount extends Base implements SolidAccountProps {
     const store = this.#identities;
     const gone = webIds.filter((w) => w && w !== this.#webId);
     if (!store || !gone.length) return;
+    const rows = Array.from(this.querySelectorAll<HTMLElement>(".switch-row"), (li) => li.dataset.webid);
+    const at = Math.max(0, rows.indexOf(gone[0]));
     for (const webId of gone) store.forget(webId);
-    // The button pressed is gone after the redraw: focus goes to the next
-    // row's ×, or to "Another WebID…", rather than to the page.
+    // The store swallows a storage error, so what it says now is what was forgotten.
+    const left = new Set(store.list().map((i) => i.webId));
+    const forgotten = gone.filter((w) => !left.has(w));
+    // The button pressed is gone after the redraw: focus goes to the × now in
+    // its place (or the last one), or to "Another WebID…", rather than to the page.
     this.#render();
-    (this.querySelector<HTMLElement>(".switch-forget") ?? this.querySelector<HTMLElement>('[data-action="another"]'))?.focus();
-    this.#emit("solid-account-forget", { webIds: gone });
+    const forgets = this.querySelectorAll<HTMLElement>(".switch-forget");
+    (forgets[Math.min(at, forgets.length - 1)] ?? this.querySelector<HTMLElement>('[data-action="another"]'))?.focus();
+    if (forgotten.length) this.#emit("solid-account-forget", { webIds: forgotten });
   }
 
   /** What the focused control is, to find it again after a redraw. */
@@ -291,7 +330,9 @@ export class SolidAccount extends Base implements SolidAccountProps {
     if (this.#links.length) {
       const sec = el("div", { class: "account-sec" });
       for (const link of this.#links) {
-        const a = el("a", { class: "menu-link", href: link.href }, el("span", {}, link.label));
+        const a = safeHref(link.href)
+          ? el("a", { class: "menu-link", href: link.href }, el("span", {}, link.label))
+          : el("span", { class: "menu-link" }, el("span", {}, link.label));
         if (link.note) a.append(el("span", { class: "pill" }, link.note));
         sec.append(a);
       }
@@ -354,4 +395,6 @@ declare global {
   interface HTMLElementTagNameMap {
     "solid-account": SolidAccount;
   }
+  // So `addEventListener("solid-account-switch", (e) => e.detail.kind)` is typed in the app without a cast.
+  interface HTMLElementEventMap extends SolidAccountEventMap {}
 }

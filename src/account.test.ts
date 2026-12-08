@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { defineSolidAccount, shortWebId, SolidAccount } from "./account";
+import { defineSolidAccount, shortWebId, SolidAccount, type SwitchChoice } from "./account";
 import { createIdentities, type Identities } from "./identities";
 
 /**
@@ -154,6 +154,14 @@ describe("choices", () => {
     expect(seen[0].bubbles && seen[0].composed && !seen[0].cancelable).toBe(true);
   });
 
+  it("types its events for addEventListener, with no cast", () => {
+    const kinds: SwitchChoice["kind"][] = [];
+    account.addEventListener("solid-account-switch", (e) => kinds.push(e.detail.kind));
+    account.addEventListener("solid-account-forget", (e) => kinds.push(...e.detail.webIds.map(() => "identity" as const)));
+    account.querySelector<HTMLElement>('[data-action="provider"]')!.click();
+    expect(kinds).toEqual(["provider"]);
+  });
+
   it("asks for another WebID, another provider, and to sign out", () => {
     const switches = events("solid-account-switch");
     const signouts = events("solid-account-signout");
@@ -245,5 +253,83 @@ describe("the menu", () => {
     account.remove();
     expect(signals.every((s) => s!.aborted)).toBe(true);
     add.mockRestore();
+  });
+});
+
+describe("review fixes", () => {
+  beforeEach(() => {
+    account = make({ webId: ME, name: "Atelier", identities: store });
+    menu().open = true;
+  });
+
+  it("closes when focus moves outside, not inside nor nowhere", () => {
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    const inside = account.querySelector<HTMLElement>('[data-action="another"]')!;
+    const leave = (to: EventTarget | null) => inside.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: to }));
+    leave(account.querySelector('[data-action="provider"]'));
+    expect(menu().open).toBe(true);
+    leave(null);
+    expect(menu().open).toBe(true);
+    leave(outside);
+    expect(menu().open).toBe(false);
+  });
+
+  it("follows the store when another tab changes it, and stays open", () => {
+    store.forget(BOB);
+    window.dispatchEvent(new StorageEvent("storage", { key: "other:key" }));
+    expect(account.querySelector(`[data-webid="${BOB}"]`)).not.toBeNull();
+    window.dispatchEvent(new StorageEvent("storage", { key: "test:identities" }));
+    expect(account.querySelector(`[data-webid="${BOB}"]`)).toBeNull();
+    expect(menu().open).toBe(true);
+    store.forget(ANN);
+    window.dispatchEvent(new StorageEvent("storage", { key: null }));
+    expect(account.querySelector(".switch-list")).toBeNull();
+  });
+
+  it("stops following the store once removed", () => {
+    account.remove();
+    store.forget(BOB);
+    window.dispatchEvent(new StorageEvent("storage", { key: "test:identities" }));
+    expect(account.querySelector(`[data-webid="${BOB}"]`)).not.toBeNull();
+  });
+
+  it("puts focus on the × in the forgotten one's place, then the last, then Another WebID", () => {
+    store.remember({ webId: "https://cy.example/me#me", name: "Cy" });
+    store.remember({ webId: ME, name: "Atelier" });
+    account.identities = store;
+    // Rows: Cy, Bob, Ann.
+    account.querySelector<HTMLElement>(`[data-webid="${BOB}"] .switch-forget`)!.click();
+    expect(document.activeElement?.closest<HTMLElement>(".switch-row")?.dataset.webid).toBe(ANN);
+    account.querySelector<HTMLElement>(`[data-webid="${ANN}"] .switch-forget`)!.click();
+    expect(document.activeElement?.closest<HTMLElement>(".switch-row")?.dataset.webid).toBe("https://cy.example/me#me");
+    account.querySelector<HTMLElement>('[data-action="forget-all"]')!.click();
+    expect(document.activeElement).toBe(account.querySelector('[data-action="another"]'));
+  });
+
+  it("says nothing was forgotten when the store could not forget", () => {
+    const seen = events("solid-account-forget");
+    account.identities = { ...store, forget: () => {} };
+    account.querySelector<HTMLElement>(`[data-webid="${BOB}"] .switch-forget`)!.click();
+    expect(seen).toHaveLength(0);
+    expect(account.querySelector(`[data-webid="${BOB}"]`)).not.toBeNull();
+  });
+
+  it("draws a link only for a page or a mail", () => {
+    account.links = [
+      { label: "rel", href: "#/you" },
+      { label: "web", href: "https://x.example/" },
+      { label: "mail", href: "mailto:a@x.example" },
+      { label: "js", href: "javascript:alert(1)" },
+      { label: "data", href: "data:text/html,<b>x</b>" },
+    ];
+    const links = [...account.querySelectorAll(".menu-link")].filter((n) => ["rel", "web", "mail", "js", "data"].includes(n.textContent!));
+    expect(links.map((n) => [n.textContent, n.tagName, n.getAttribute("href")])).toEqual([
+      ["rel", "A", "#/you"],
+      ["web", "A", "https://x.example/"],
+      ["mail", "A", "mailto:a@x.example"],
+      ["js", "SPAN", null],
+      ["data", "SPAN", null],
+    ]);
   });
 });

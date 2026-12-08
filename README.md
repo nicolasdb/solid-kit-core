@@ -14,7 +14,7 @@ files stay copied from the kit, because they are meant to differ per app.
 Apps depend on the release asset, pinned by version (like an image tag):
 
 ```sh
-npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.1.0/solid-kit-core-0.1.0.tgz
+npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.2.0/solid-kit-core-0.2.0.tgz
 npm install @inrupt/solid-client@^3 @inrupt/solid-client-authn-browser@^5   # peer dependencies
 ```
 
@@ -67,7 +67,7 @@ Properties (each one redraws, and an open menu stays open):
 | `webId` | Signed in as this WebID; `null` or `""` shows the sign-in button. |
 | `name` | The name shown; the WebID, shortened (`shortWebId`), when `null`. |
 | `identities` | The app's `createIdentities(...)` store: the other WebIDs are listed, each with "Forget". Without it, no list. |
-| `links` | The app's own links under the name: `{ label, href, note? }`. |
+| `links` | The app's own links under the name: `{ label, href, note? }`. Only an http(s), mailto or relative `href` is drawn as a link; any other is shown as text. |
 | `todo` | Steps left: a dot on the avatar and a count in its label. |
 | `prompt`, `signInLabel` | Signed out: the words before the button, and its label (default "Sign in"). |
 
@@ -83,25 +83,27 @@ one thing it does itself, in the store it was given.
 | `solid-account-signout` | – | "Sign out". |
 | `solid-account-forget` | `{ webIds }` | After the store forgot them. |
 
-Wired to the app's session (`auth` is its `createAuth(...)`):
+Wired to the app's session. This assumes the app made `const auth = createAuth(...)`
+(with the `src/lib/auth.ts` shim above, call its `switchTo` and `logout`
+directly); the names in `<angle brackets>` are the app's own:
 
 ```ts
 const identities = createIdentities("myapp:identities");
 const account = document.querySelector("solid-account")!;
-Object.assign(account, { webId, name, identities, links: [{ label: "Your profile", href: "#/you" }] });
+Object.assign(account, { webId: <webId>, name: <name>, identities, links: [{ label: "Your profile", href: "#/you" }] });
 
-account.addEventListener("solid-account-signin", () => showSignIn());
+account.addEventListener("solid-account-signin", () => <showSignIn>());
 account.addEventListener("solid-account-signout", async () => {
-  clearAppState(); // the app's own memory first
+  <clearAppState>(); // the app's own memory first
   await auth.logout();
 });
 account.addEventListener("solid-account-switch", async (e) => {
   const choice = e.detail;
   if (choice.kind === "identity") await auth.switchTo(choice.identity.issuer || choice.identity.webId);
-  else if (choice.kind === "another") await auth.switchTo(currentIssuer); // same provider, another account
+  else if (choice.kind === "another") await auth.switchTo(<currentIssuer>); // same provider, another account
   else {
     await auth.logout(); // another provider: start from the app's sign-in screen
-    showSignIn();
+    <showSignIn>();
   }
 });
 ```

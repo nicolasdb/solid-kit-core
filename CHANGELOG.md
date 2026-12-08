@@ -17,6 +17,9 @@ gets the same fixes. Adds only; nothing an app calls changes.
 - Built with `textContent` only: a name from a pod is never markup.
 - Its document listeners go when it is removed, so an app that redraws its
   header no longer piles them up.
+- `SolidAccountEventMap` is merged into `HTMLElementEventMap`, so
+  `addEventListener("solid-account-switch", (e) => e.detail.kind)` is typed
+  without a cast.
 - `shortWebId`: what the menu shows for a WebID.
 
 ## 0.1.0
