@@ -9,4 +9,13 @@ export {
   type AuthOptions,
   type LoginState,
 } from "./auth.js";
+export {
+  SolidAccount,
+  defineSolidAccount,
+  shortWebId,
+  type SwitchChoice,
+  type AccountLink,
+  type SolidAccountProps,
+  type SolidAccountEventMap,
+} from "./account.js";
 export { createIdentities, MAX_IDENTITIES, type Identities, type Identity } from "./identities.js";
