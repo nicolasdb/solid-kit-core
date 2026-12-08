@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+      - name: the tarball holds the build and nothing else
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const files = JSON.parse(require("fs").readFileSync("pack.json"))[0].files.map(f => f.path);
+            const bad = files.filter(f => !/^(dist\/|README\.md$|CHANGELOG\.md$|LICENSE$|package\.json$)/.test(f) || /\.test\./.test(f));
+            if (!files.includes("dist/index.js") || !files.includes("dist/index.d.ts")) { console.error("dist/index.js or .d.ts missing", files); process.exit(1); }
+            if (bad.length) { console.error("unexpected files in the tarball:", bad); process.exit(1); }
+            console.log(files.join("\n"));
+          '

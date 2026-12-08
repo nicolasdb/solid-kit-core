@@ -1,0 +1,42 @@
+# A tag v<version> on main publishes the package as a GitHub Release asset.
+# Apps depend on that asset's URL (README, "Use it"): no registry, no token,
+# no git in the app's build image, and the lockfile pins its integrity hash.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+      - name: the tag is the version in package.json
+        run: |
+          v=$(node -p 'require("./package.json").version')
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} but package.json says $v"; exit 1; }
+      - name: pack and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          # .npmrc sets ignore-scripts, so prepack does not run: the build above made dist/.
+          file=$(npm pack --silent)
+          sha=$(sha512sum "$file" | cut -d' ' -f1)
+          notes=$(awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md)
+          gh release create "${GITHUB_REF_NAME}" "$file" --title "${GITHUB_REF_NAME}" \
+            --notes "$notes
+
+Install: \`npm install https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/$file\`
+
+sha512: $sha"
