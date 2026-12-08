@@ -34,15 +34,15 @@ export interface AccountLink {
 
 /**
  * Events, all bubbling and composed, none cancelable:
- * - "solid-account-signin"  detail: undefined      (signed out, the button)
+ * - "solid-account-signin"  detail: null           (signed out, the button)
  * - "solid-account-switch"  detail: SwitchChoice   (a remembered WebID, "Another WebID…", "Another provider…")
- * - "solid-account-signout" detail: undefined      ("Sign out")
+ * - "solid-account-signout" detail: null           ("Sign out")
  * - "solid-account-forget"  detail: { webIds: string[] } (after the store forgot them; for an app that mirrors the list)
  */
 export interface SolidAccountEventMap {
-  "solid-account-signin": CustomEvent<undefined>;
+  "solid-account-signin": CustomEvent<null>;
   "solid-account-switch": CustomEvent<SwitchChoice>;
-  "solid-account-signout": CustomEvent<undefined>;
+  "solid-account-signout": CustomEvent<null>;
   "solid-account-forget": CustomEvent<{ webIds: string[] }>;
 }
 
@@ -191,7 +191,7 @@ export class SolidAccount extends Base implements SolidAccountProps {
   #onClick(e: Event): void {
     const target = e.target as Element | null;
     if (!target?.closest) return;
-    if (target.closest(".account-signin")) return this.#emit("solid-account-signin", undefined);
+    if (target.closest(".account-signin")) return this.#emit("solid-account-signin", null);
     if (target.closest("a.menu-link[href]")) return this.close();
     const forget = target.closest<HTMLElement>(".switch-forget");
     if (forget) return this.#forget([forget.closest<HTMLElement>(".switch-row")?.dataset.webid ?? ""]);
@@ -207,7 +207,7 @@ export class SolidAccount extends Base implements SolidAccountProps {
     const action = target.closest<HTMLElement>("[data-action]")?.dataset.action;
     if (action === "another") this.#emit("solid-account-switch", { kind: "another" });
     else if (action === "provider") this.#emit("solid-account-switch", { kind: "provider" });
-    else if (action === "signout") this.#emit("solid-account-signout", undefined);
+    else if (action === "signout") this.#emit("solid-account-signout", null);
     else if (action === "forget-all") {
       // The rows drawn, so never the current WebID: it is signed in, and is remembered again at the next load.
       const rows = this.querySelectorAll<HTMLElement>(".switch-row");

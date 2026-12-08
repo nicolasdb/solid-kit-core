@@ -77,7 +77,7 @@ describe("signed out", () => {
     button.click();
     expect(seen).toHaveLength(1);
     expect(seen[0].bubbles && seen[0].composed && !seen[0].cancelable).toBe(true);
-    expect(seen[0].detail).toBeUndefined();
+    expect(seen[0].detail).toBeNull();
   });
 
   it("has no prompt when none is given, and says Sign in", () => {
@@ -162,7 +162,7 @@ describe("choices", () => {
     account.querySelector<HTMLElement>('[data-action="signout"]')!.click();
     expect(switches.map((e) => e.detail)).toEqual([{ kind: "another" }, { kind: "provider" }]);
     expect(signouts).toHaveLength(1);
-    expect(signouts[0].detail).toBeUndefined();
+    expect(signouts[0].detail).toBeNull();
   });
 
   it("forgets one, from the store and the list", () => {
