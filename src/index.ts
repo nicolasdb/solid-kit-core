@@ -4,6 +4,7 @@ export {
   resolveOidcIssuer,
   clientIdFor,
   redirectUrlFrom,
+  withLoginHint,
   restoredAddress,
   type Auth,
   type AuthOptions,

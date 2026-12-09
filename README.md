@@ -139,6 +139,10 @@ switchTo(target: string | SwitchTarget): Promise<void>
     page at all. The current session stays until the answer.
   - **The same issuer**: a normal sign-in. Silent would hand back the account
     last chosen at that provider, not the one asked for.
+  - **Every sign-in for a known WebID sends it as `login_hint`** (since
+    0.3.2): a provider that reads it may preselect that WebID on its page
+    (solid-css-overlay does, among the account's own WebIDs; solid-kit ADR
+    016). It never grants anything by itself; others ignore it.
   - **An issuer that last gave this app another WebID** (a provider where
     one person has several, e.g. Community Solid Server's WebID picker): a
     normal sign-in, for the same reason. Since 0.3.1; before, the silent try

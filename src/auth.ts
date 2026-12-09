@@ -191,6 +191,23 @@ const store = {
 const local = () => localStorage;
 const tab = () => sessionStorage;
 
+/**
+ * The authorization URL with `login_hint` set to the WebID wanted (OIDC Core
+ * 3.1.2.1). A provider that reads it may preselect that WebID (the overlay's
+ * consent page does, solid-kit ADR 016, only among the account's own WebIDs);
+ * any other ignores it. Never a reason to grant anything: a hint.
+ */
+export function withLoginHint(authorizationUrl: string, webId: string): string {
+  const url = new URL(authorizationUrl);
+  url.searchParams.set("login_hint", webId);
+  return url.toString();
+}
+
+/** Navigates to the authorization URL with the hint; the hint rides on the function, for tests and debugging. */
+function hintedRedirect(hint: string): ((url: string) => void) & { loginHint: string } {
+  return Object.assign((url: string) => window.location.assign(withLoginHint(url, hint)), { loginHint: hint });
+}
+
 /** The current address without query string or fragment. */
 export function redirectUrlFrom(href: string): string {
   const url = new URL(href);
@@ -356,11 +373,24 @@ export function createAuth(options: AuthOptions): Auth {
   /** The silent switch in flight (sessionStorage, this tab): `{ webId, issuer }`, nothing else. */
   const switchKey = `${options.sessionId}:switch`;
 
-  /** Every sign-in core starts goes through here. Redirects the page. */
-  async function login(oidcIssuer: string, redirectUrl: string, clientId: string | null, silent = false): Promise<void> {
+  /**
+   * Every sign-in core starts goes through here. Redirects the page. `hint`:
+   * the WebID wanted, sent as OIDC `login_hint` (see `withLoginHint`).
+   */
+  async function login(oidcIssuer: string, redirectUrl: string, clientId: string | null, silent = false, hint?: string | null): Promise<void> {
     const before = store.get(local, issuerKey);
     store.set(local, issuerKey, oidcIssuer);
-    const base = { oidcIssuer, redirectUrl, clientName: options.clientName, ...(clientId ? { clientId } : {}) };
+    const base = {
+      oidcIssuer,
+      redirectUrl,
+      clientName: options.clientName,
+      ...(clientId ? { clientId } : {}),
+      // Inrupt 5 has no option for extra authorization parameters; it hands
+      // the authorization URL to handleRedirect (ILoginInputOptions) instead
+      // of navigating when one is given. Only with a hint: otherwise its own
+      // redirect, unchanged.
+      ...(hint ? { handleRedirect: hintedRedirect(hint) } : {}),
+    };
     // `prompt` is not in Inrupt's ILoginInputOptions (5.0), but Session.login
     // spreads its options and the redirect handler sends
     // `prompt: options.prompt ?? "consent"`. "none" also keeps the current
@@ -375,14 +405,16 @@ export function createAuth(options: AuthOptions): Auth {
     }
   }
 
-  /** A normal (never silent) sign-in on this issuer. */
-  async function normalLogin(oidcIssuer: string): Promise<void> {
+  /** A normal (never silent) sign-in on this issuer, for this WebID when one is known. */
+  async function normalLogin(oidcIssuer: string, hint?: string | null): Promise<void> {
     const redirectUrl = redirectUrlFrom(window.location.href);
-    await login(oidcIssuer, redirectUrl, await clientIdFor(redirectUrl));
+    await login(oidcIssuer, redirectUrl, await clientIdFor(redirectUrl), false, hint);
   }
 
   async function loginWithIdentifier(identifier: string): Promise<void> {
-    await normalLogin(await resolveOidcIssuer(identifier));
+    const issuer = await resolveOidcIssuer(identifier);
+    // A WebID (not the issuer itself): the provider may preselect it.
+    await normalLogin(issuer, issuer === identifier ? null : httpUrl(identifier));
   }
 
   async function endAppSession(): Promise<void> {
@@ -413,12 +445,12 @@ export function createAuth(options: AuthOptions): Auth {
    * the normal way. Never silent and no pending record, so this happens once.
    * Resolves the error when the sign-in could not start.
    */
-  async function fallback(issuer: string): Promise<Error | null> {
+  async function fallback(issuer: string, webId: string): Promise<Error | null> {
     try {
       // Best effort: a session that could not be read may not log out either,
       // and the normal sign-in clears Inrupt's stored session anyway.
       await endAppSession().catch(() => {});
-      await normalLogin(issuer);
+      await normalLogin(issuer, webId);
       return null;
     } catch (err) {
       return err instanceof Error ? err : new Error(String(err));
@@ -451,7 +483,7 @@ export function createAuth(options: AuthOptions): Auth {
       // makes Inrupt clear it, and completeLogin decides what follows.
       store.set(tab, switchKey, JSON.stringify({ webId, issuer }));
       try {
-        await login(issuer, redirectUrl, clientId, true);
+        await login(issuer, redirectUrl, clientId, true, webId);
       } catch (err) {
         store.set(tab, switchKey, null);
         throw err;
@@ -459,7 +491,7 @@ export function createAuth(options: AuthOptions): Auth {
       return;
     }
     await endAppSession();
-    await login(issuer, redirectUrl, clientId);
+    await login(issuer, redirectUrl, clientId, false, webId);
   }
 
   return {
@@ -491,14 +523,14 @@ export function createAuth(options: AuthOptions): Auth {
         // The answer to a silent switch could not be processed: the record is
         // already gone, so this is the one chance to reach the WebID asked for.
         if (pending && returned) {
-          const failed = await fallback(pending.issuer);
+          const failed = await fallback(pending.issuer, pending.webId);
           if (!failed) return { loggedIn: false, webId: null, redirecting: true };
         }
         return { loggedIn: false, webId: null, offline: true, error };
       }
 
       if (pending && returned && (webId ? webId !== pending.webId : providerError !== null)) {
-        const failed = await fallback(pending.issuer);
+        const failed = await fallback(pending.issuer, pending.webId);
         if (!failed) return { loggedIn: false, webId: null, redirecting: true };
         return { loggedIn: false, webId: null, error: failed.message };
       }
