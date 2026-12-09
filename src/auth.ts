@@ -34,6 +34,23 @@ export interface LoginState {
    */
   offline?: boolean;
   error?: string;
+  /**
+   * The page is leaving for the provider: a silent switch came back with an
+   * error or with another WebID, and a normal sign-in to the issuer asked for
+   * has started (once; it is never silent, so it cannot loop). Render nothing
+   * and keep the splash: the next load completes the sign-in.
+   */
+  redirecting?: true;
+}
+
+/**
+ * Where `switchTo` goes when given an object: a WebID remembered on this
+ * browser (an `Identity` from `createIdentities` fits as it is).
+ */
+export interface SwitchTarget {
+  webId: string;
+  /** Its OIDC issuer; read from the WebID's profile when missing or empty. */
+  issuer?: string;
 }
 
 /** Reads `solid:oidcIssuer` from a WebID's own profile document. */
@@ -117,6 +134,60 @@ export async function clientIdFor(redirectUrl: string, fetchImpl: typeof fetch =
   }
 }
 
+/** The value when it is an http(s) URL, else null: what comes from storage is checked before use. */
+function httpUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "https:" || protocol === "http:" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An issuer that may be asked for a silent sign-in: https, or http on this
+ * machine only (a local provider in development). A silent sign-in shows the
+ * person nothing to confirm, so a plain-http provider elsewhere gets the
+ * normal sign-in.
+ */
+function silentIssuer(value: unknown): string | null {
+  const url = httpUrl(value);
+  if (!url) return null;
+  const { protocol, hostname } = new URL(url);
+  return protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? url : null;
+}
+
+/** A trailing slash is not a different issuer. */
+function sameIssuer(a: string, b: string): boolean {
+  return a.replace(/\/$/, "") === b.replace(/\/$/, "");
+}
+
+/**
+ * Web Storage that is blocked (a sandboxed frame, privacy settings) throws on
+ * access: here it reads as empty and writes are dropped. What core keeps in it
+ * is a hint, never what the session depends on.
+ */
+const store = {
+  get(area: () => Storage, key: string): string | null {
+    try {
+      return area().getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(area: () => Storage, key: string, value: string | null): void {
+    try {
+      if (value === null) area().removeItem(key);
+      else area().setItem(key, value);
+    } catch {
+      // blocked: see above
+    }
+  },
+};
+const local = () => localStorage;
+const tab = () => sessionStorage;
+
 /** The current address without query string or fragment. */
 export function redirectUrlFrom(href: string): string {
   const url = new URL(href);
@@ -173,6 +244,11 @@ export interface Auth {
    * here means the session state is unknown, not that the user is logged out,
    * and an app that treats the two the same shows a login form in situations
    * where login cannot work at all.
+   *
+   * After a silent `switchTo`, it checks what came back: the WebID asked for
+   * is signed in as usual; another WebID, or an error from the provider
+   * (`interaction_required`, `login_required`…), starts a normal sign-in to
+   * the issuer asked for, once, and resolves `{ redirecting: true }`.
    */
   completeLogin(): Promise<LoginState>;
   /**
@@ -184,12 +260,23 @@ export interface Auth {
    */
   loginWithIdentifier(identifier: string): Promise<void>;
   /**
-   * Switch WebID: end only this app's session, then start sign-in on the
-   * issuer. The provider's own cookie is left alone (no end_session), so a
-   * provider that still knows the person offers its WebID picker with no
-   * password. "Sign out" stays the full forget (`logout`).
+   * Switch WebID. The provider's own cookie is left alone (no end_session),
+   * so a provider that still knows the person needs no password. "Sign out"
+   * stays the full forget (`logout`).
+   *
+   * A string (an issuer URL or a WebID, as `loginWithIdentifier`): end only
+   * this app's session, then sign in normally; the provider offers its WebID
+   * picker. Unchanged since 0.1.
+   *
+   * A `SwitchTarget` (a remembered WebID): when its issuer is not the current
+   * session's and this deploy has a Client ID Document, sign in silently
+   * (`prompt=none`): a provider that still has the person's cookie and grant
+   * answers with no page at all, and `completeLogin` checks the WebID that
+   * came back. Same issuer (a silent sign-in would return the account last
+   * chosen there) or no Client ID Document (the dynamic registration would
+   * not survive): a normal sign-in, as the string form.
    */
-  switchTo(identifier: string): Promise<void>;
+  switchTo(target: string | SwitchTarget): Promise<void>;
   /** Signs out, at the provider too. */
   logout(): Promise<void>;
   /**
@@ -215,21 +302,120 @@ export function createAuth(options: AuthOptions): Auth {
   const session = new Session({}, options.sessionId);
   const restore = options.restoreAddress ?? true;
   let listening = false;
+  /**
+   * The issuer of the current session (localStorage): Inrupt 5 does not say
+   * it (`session.info` has none), and its own storage is not ours to read.
+   * Written whenever core starts a sign-in, kept while `completeLogin` finds
+   * a session, removed when it finds none and on `logout`/`endAppSession`.
+   * Only a shortcut: a stale value at worst makes a switch silent when it
+   * need not be, and the WebID check catches that.
+   */
+  const issuerKey = `${options.sessionId}:issuer`;
+  /** The silent switch in flight (sessionStorage, this tab): `{ webId, issuer }`, nothing else. */
+  const switchKey = `${options.sessionId}:switch`;
+
+  /** Every sign-in core starts goes through here. Redirects the page. */
+  async function login(oidcIssuer: string, redirectUrl: string, clientId: string | null, silent = false): Promise<void> {
+    const before = store.get(local, issuerKey);
+    store.set(local, issuerKey, oidcIssuer);
+    const base = { oidcIssuer, redirectUrl, clientName: options.clientName, ...(clientId ? { clientId } : {}) };
+    // `prompt` is not in Inrupt's ILoginInputOptions (5.0), but Session.login
+    // spreads its options and the redirect handler sends
+    // `prompt: options.prompt ?? "consent"`. "none" also keeps the current
+    // session until the provider answers (any other prompt clears it first).
+    // Tested live against Community Solid Server 7 (issue #2).
+    const silentOptions: Parameters<Session["login"]>[0] & { prompt: "none" } = { ...base, prompt: "none" };
+    try {
+      await session.login(silent ? silentOptions : base);
+    } catch (err) {
+      store.set(local, issuerKey, before);
+      throw err;
+    }
+  }
+
+  /** A normal (never silent) sign-in on this issuer. */
+  async function normalLogin(oidcIssuer: string): Promise<void> {
+    const redirectUrl = redirectUrlFrom(window.location.href);
+    await login(oidcIssuer, redirectUrl, await clientIdFor(redirectUrl));
+  }
 
   async function loginWithIdentifier(identifier: string): Promise<void> {
-    const oidcIssuer = await resolveOidcIssuer(identifier);
-    const redirectUrl = redirectUrlFrom(window.location.href);
-    const clientId = await clientIdFor(redirectUrl);
-    await session.login({
-      oidcIssuer,
-      redirectUrl,
-      clientName: options.clientName,
-      ...(clientId ? { clientId } : {}),
-    });
+    await normalLogin(await resolveOidcIssuer(identifier));
   }
 
   async function endAppSession(): Promise<void> {
+    store.set(local, issuerKey, null);
     await session.logout({ logoutType: "app" });
+  }
+
+  /** The pending silent switch, removed as it is read: one shot, whatever follows. Anything malformed is nothing. */
+  function takePending(): { webId: string; issuer: string } | null {
+    const raw = store.get(tab, switchKey);
+    if (raw === null) return null;
+    store.set(tab, switchKey, null);
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const { webId, issuer } = parsed as Record<string, unknown>;
+      const w = httpUrl(webId);
+      // Core writes a record only for an issuer it may sign in to silently.
+      const i = silentIssuer(issuer);
+      return w && i ? { webId: w, issuer: i } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The silent switch did not give the WebID asked for: sign in to its issuer
+   * the normal way. Never silent and no pending record, so this happens once.
+   * Resolves the error when the sign-in could not start.
+   */
+  async function fallback(issuer: string): Promise<Error | null> {
+    try {
+      // Best effort: a session that could not be read may not log out either,
+      // and the normal sign-in clears Inrupt's stored session anyway.
+      await endAppSession().catch(() => {});
+      await normalLogin(issuer);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  async function switchTo(target: string | SwitchTarget): Promise<void> {
+    if (typeof target === "string") {
+      await endAppSession();
+      await loginWithIdentifier(target);
+      return;
+    }
+    const webId = httpUrl(target?.webId);
+    if (!webId) throw new Error("switchTo: the WebID must be an http(s) URL.");
+    const given = typeof target.issuer === "string" ? target.issuer.trim() : "";
+    const issuer = httpUrl(given || (await discoverOidcIssuer(webId)));
+    if (!issuer) throw new Error(`switchTo: no http(s) issuer for ${webId}.`);
+
+    const redirectUrl = redirectUrlFrom(window.location.href);
+    const clientId = await clientIdFor(redirectUrl);
+    const current = httpUrl(store.get(local, issuerKey));
+    // Same issuer: silent would hand back the account last chosen there.
+    // No Client ID Document: a dynamic registration is lost on every normal
+    // sign-in, so there is no stable client to sign in silently with.
+    // Plain http away from this machine: nothing silent (silentIssuer).
+    if (clientId && silentIssuer(issuer) && !(current && sameIssuer(current, issuer))) {
+      // No endAppSession first: a success replaces the session, a failure
+      // makes Inrupt clear it, and completeLogin decides what follows.
+      store.set(tab, switchKey, JSON.stringify({ webId, issuer }));
+      try {
+        await login(issuer, redirectUrl, clientId, true);
+      } catch (err) {
+        store.set(tab, switchKey, null);
+        throw err;
+      }
+      return;
+    }
+    await endAppSession();
+    await login(issuer, redirectUrl, clientId);
   }
 
   return {
@@ -242,20 +428,43 @@ export function createAuth(options: AuthOptions): Auth {
           if (address) history.replaceState(null, "", address);
         });
       }
+      // Both read before handleIncomingRedirect, which strips the address.
+      const pending = takePending();
+      const params = new URLSearchParams(window.location.search);
+      // Acted on only on a return from the provider: a plain reload with a
+      // leftover record is not the answer to that switch.
+      const returned = params.has("code") || params.has("error");
+      const providerError = params.get("error");
+
+      let webId: string | null;
       try {
         const info = await session.handleIncomingRedirect({ restorePreviousSession: true });
-        if (info?.isLoggedIn && info.webId) return { loggedIn: true, webId: info.webId };
-        return { loggedIn: false, webId: null };
+        webId = info?.isLoggedIn && info.webId ? info.webId : null;
       } catch (err) {
-        return { loggedIn: false, webId: null, offline: true, error: err instanceof Error ? err.message : String(err) };
+        const error = err instanceof Error ? err.message : String(err);
+        // The answer to a silent switch could not be processed: the record is
+        // already gone, so this is the one chance to reach the WebID asked for.
+        if (pending && returned) {
+          const failed = await fallback(pending.issuer);
+          if (!failed) return { loggedIn: false, webId: null, redirecting: true };
+        }
+        return { loggedIn: false, webId: null, offline: true, error };
       }
+
+      if (pending && returned && (webId ? webId !== pending.webId : providerError !== null)) {
+        const failed = await fallback(pending.issuer);
+        if (!failed) return { loggedIn: false, webId: null, redirecting: true };
+        return { loggedIn: false, webId: null, error: failed.message };
+      }
+
+      if (webId) return { loggedIn: true, webId };
+      store.set(local, issuerKey, null);
+      return { loggedIn: false, webId: null };
     },
     loginWithIdentifier,
-    async switchTo(identifier) {
-      await endAppSession();
-      await loginWithIdentifier(identifier);
-    },
+    switchTo,
     async logout() {
+      store.set(local, issuerKey, null);
       await session.logout();
     },
     endAppSession,

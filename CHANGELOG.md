@@ -3,6 +3,38 @@
 Versions follow semver: a patch never changes what an app calls; a minor adds;
 a major changes or removes something, and says here what an app has to do.
 
+## 0.3.0
+
+Switching to a remembered WebID without a page, when the provider allows it
+(issue #2). Adds only; nothing an app calls changes meaning.
+
+- `switchTo(target: string | SwitchTarget)`: the string form is unchanged
+  (end the app's session, then a normal sign-in). The new form,
+  `{ webId, issuer? }` (an `Identity` fits as it is), signs in silently
+  (`prompt=none`) when the issuer is not the current session's, is https
+  (or http on localhost / 127.0.0.1) and the deploy has a Client ID
+  Document; otherwise a normal sign-in. The issuer is
+  read from the WebID's profile when not given.
+- `completeLogin` checks a silent switch: the WebID asked for is signed in
+  as usual; another WebID, an error from the provider
+  (`interaction_required`, `login_required`…) or an answer that could not
+  be processed starts a normal sign-in to
+  that issuer, once, and resolves with the new `LoginState.redirecting`
+  (`true`: the page is leaving for the provider, render nothing).
+- Core now keeps the current session's issuer under
+  `<sessionId>:issuer` (localStorage) and the switch in flight under
+  `<sessionId>:switch` (sessionStorage, `{ webId, issuer }` only, removed
+  as it is read). No token or secret in either.
+- `<solid-account>` signed out: the WebIDs remembered on this browser are
+  listed between the prompt and the sign-in button, with the same
+  `switch-list` rows and events as the signed-in menu. Nothing remembered:
+  the same sign-in as 0.2.
+
+To use the silent switch, an app passes the identity instead of its issuer:
+`auth.switchTo({ webId: identity.webId, issuer: identity.issuer })` (or
+just `auth.switchTo(identity)`), and keeps its splash when `completeLogin`
+resolves `redirecting`.
+
 ## 0.2.0
 
 `<solid-account>`: the backoffice's account menu (solid-backoffice

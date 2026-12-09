@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 /**
  * The issuer-resolution messages are pinned because they are what a user sees
@@ -17,7 +17,7 @@ class FakeSession {
   constructor(public options: unknown, public storageKey: string) {
     sessions.push(this);
   }
-  async handleIncomingRedirect() {
+  async handleIncomingRedirect(): Promise<{ isLoggedIn: boolean; webId?: string }> {
     return { isLoggedIn: true, webId: "https://pod.example/me#me" };
   }
   async login(o: unknown) {
@@ -50,6 +50,13 @@ beforeEach(() => {
   mockGetSolidDataset.mockReset();
   mockGetThing.mockReset();
   mockGetUrl.mockReset();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  history.replaceState(null, "", "/");
+  localStorage.clear();
+  sessionStorage.clear();
 });
 
 describe("discoverOidcIssuer", () => {
@@ -211,5 +218,266 @@ describe("createAuth", () => {
       throw new Error("storage blocked");
     };
     expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, offline: true, error: "storage blocked" });
+  });
+});
+
+describe("switchTo a remembered WebID", () => {
+  const HERE = "http://localhost:3000/";
+  const CLIENT_ID = HERE + "id.jsonld";
+  const A = "https://a.example/";
+  const B = "https://b.example/";
+  const BOB = "https://b.example/bob/profile/card#me";
+  const ME = "https://a.example/me/profile/card#me";
+  let n = 0;
+
+  /** Issuers answer as providers; this deploy has a Client ID Document unless told otherwise. */
+  function stubFetch({ clientIdDocument = true } = {}) {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/openid-configuration")) return new Response("", { status: 200 });
+      if (url === CLIENT_ID && clientIdDocument) return Response.json({ client_id: CLIENT_ID, redirect_uris: [HERE] });
+      return new Response("", { status: 404 });
+    });
+  }
+
+  /** An app signed in on issuer A as ME, as after a normal sign-in and its return. */
+  async function signedInOnA(opts = {}) {
+    stubFetch(opts);
+    const auth = createAuth({ sessionId: `switch-${++n}`, clientName: "S" });
+    const fake = auth.getSession() as unknown as FakeSession;
+    fake.handleIncomingRedirect = async () => ({ isLoggedIn: true, webId: ME });
+    await auth.loginWithIdentifier(A);
+    await auth.completeLogin();
+    fake.calls = [];
+    return { auth, fake, pendingKey: `switch-${n}:switch` };
+  }
+
+  const normal = (oidcIssuer: string, clientId = true) => ({
+    oidcIssuer,
+    redirectUrl: HERE,
+    clientName: "S",
+    ...(clientId ? { clientId: CLIENT_ID } : {}),
+  });
+
+  it("keeps the string form as it was: end the app's session, then a normal sign-in", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    await auth.switchTo(B);
+    expect(fake.calls).toEqual([
+      ["logout", { logoutType: "app" }],
+      ["login", normal(B)],
+    ]);
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+
+  it("signs in silently at another issuer, keeping the current session, and notes what it asked for", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    await auth.switchTo({ webId: BOB, issuer: B });
+    expect(fake.calls).toEqual([["login", { ...normal(B), prompt: "none" }]]);
+    expect(JSON.parse(sessionStorage.getItem(pendingKey)!)).toEqual({ webId: BOB, issuer: B });
+  });
+
+  it("reads the issuer from the WebID's profile when the identity has none", async () => {
+    const { auth, fake } = await signedInOnA();
+    mockGetSolidDataset.mockResolvedValue({});
+    mockGetThing.mockReturnValue({});
+    mockGetUrl.mockReturnValue(B);
+    await auth.switchTo({ webId: BOB, issuer: "" });
+    expect(mockGetSolidDataset).toHaveBeenCalledWith("https://b.example/bob/profile/card");
+    expect(fake.calls).toEqual([["login", { ...normal(B), prompt: "none" }]]);
+  });
+
+  it("signs in normally at the current issuer, a trailing slash being the same issuer", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    await auth.switchTo({ webId: "https://a.example/other/profile/card#me", issuer: "https://a.example" });
+    expect(fake.calls).toEqual([
+      ["logout", { logoutType: "app" }],
+      ["login", normal("https://a.example")],
+    ]);
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+
+  it("signs in normally without a Client ID Document", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA({ clientIdDocument: false });
+    await auth.switchTo({ webId: BOB, issuer: B });
+    expect(fake.calls).toEqual([
+      ["logout", { logoutType: "app" }],
+      ["login", normal(B, false)],
+    ]);
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+
+  it("forgets the issuer on sign-out, so a remembered WebID there is silent again", async () => {
+    const { auth, fake } = await signedInOnA();
+    await auth.logout();
+    fake.calls = [];
+    await auth.switchTo({ webId: ME, issuer: A });
+    expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
+  });
+
+  it("signs in normally at a plain-http issuer away from this machine", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    await auth.switchTo({ webId: "http://pod.lan/bob/profile/card#me", issuer: "http://pod.lan/" });
+    expect(fake.calls).toEqual([
+      ["logout", { logoutType: "app" }],
+      ["login", normal("http://pod.lan/")],
+    ]);
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+
+  it("signs in silently at a plain-http issuer on this machine", async () => {
+    for (const issuer of ["http://localhost:3001/", "http://127.0.0.1:3001/"]) {
+      const { auth, fake } = await signedInOnA();
+      await auth.switchTo({ webId: issuer + "bob/profile/card#me", issuer });
+      expect(fake.calls).toEqual([["login", { ...normal(issuer), prompt: "none" }]]);
+    }
+  });
+
+  it("takes a current issuer that is not a URL as unknown", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    localStorage.setItem(pendingKey.replace(/:switch$/, ":issuer"), "javascript:alert(1)");
+    await auth.switchTo({ webId: ME, issuer: A });
+    expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
+  });
+
+  it("refuses a WebID that is not an http(s) URL", async () => {
+    const { auth, fake } = await signedInOnA();
+    await expect(auth.switchTo({ webId: "javascript:alert(1)", issuer: B })).rejects.toThrow(/http/);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("leaves no pending switch when the sign-in could not start", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    fake.login = async () => {
+      throw new Error("provider down");
+    };
+    await expect(auth.switchTo({ webId: BOB, issuer: B })).rejects.toThrow("provider down");
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+
+  describe("completeLogin, after a silent switch", () => {
+    async function switched(back: string, result: { isLoggedIn: boolean; webId?: string }) {
+      const ctx = await signedInOnA();
+      await ctx.auth.switchTo({ webId: BOB, issuer: B });
+      ctx.fake.calls = [];
+      history.replaceState(null, "", back);
+      ctx.fake.handleIncomingRedirect = async () => result;
+      return ctx;
+    }
+
+    it("is signed in when the provider gave the WebID asked for", async () => {
+      const { auth, fake, pendingKey } = await switched("/?code=c&state=s", { isLoggedIn: true, webId: BOB });
+      expect(await auth.completeLogin()).toEqual({ loggedIn: true, webId: BOB });
+      expect(fake.calls).toEqual([]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+
+    it("signs in normally, once, when the provider gave another WebID", async () => {
+      const { auth, fake, pendingKey } = await switched("/?code=c&state=s", { isLoggedIn: true, webId: ME });
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
+      // No prompt: the fallback is never silent, so it cannot loop.
+      expect(fake.calls).toEqual([
+        ["logout", { logoutType: "app" }],
+        ["login", normal(B)],
+      ]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+      // The record went with the first call: the same answer again changes nothing.
+      fake.calls = [];
+      expect(await auth.completeLogin()).toEqual({ loggedIn: true, webId: ME });
+      expect(fake.calls).toEqual([]);
+    });
+
+    it("signs in normally when the provider answered with an error", async () => {
+      const { auth, fake, pendingKey } = await switched(
+        "/?error=interaction_required&error_description=An%20account%20cookie%20is%20required.&state=s",
+        { isLoggedIn: false },
+      );
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
+      expect(fake.calls).toEqual([
+        ["logout", { logoutType: "app" }],
+        ["login", normal(B)],
+      ]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+
+    it("reports a fallback that could not start, without throwing", async () => {
+      const { auth, fake } = await switched("/?error=login_required&state=s", { isLoggedIn: false });
+      fake.login = async () => {
+        throw new Error("provider down");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, error: "provider down" });
+    });
+
+    it("ignores a leftover record on a load that is not the provider's answer", async () => {
+      const { auth, fake, pendingKey } = await switched("/", { isLoggedIn: true, webId: ME });
+      expect(await auth.completeLogin()).toEqual({ loggedIn: true, webId: ME });
+      expect(fake.calls).toEqual([]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+
+    it("signs in normally, once, when the provider's answer cannot be processed", async () => {
+      const { auth, fake, pendingKey } = await switched("/?code=c&state=s", { isLoggedIn: false });
+      fake.handleIncomingRedirect = async () => {
+        throw new Error("token exchange failed");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
+      expect(fake.calls).toEqual([
+        ["logout", { logoutType: "app" }],
+        ["login", normal(B)],
+      ]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+
+    it("signs in normally even when the unreadable session will not log out", async () => {
+      const { auth, fake } = await switched("/?error=login_required&state=s", { isLoggedIn: false });
+      fake.handleIncomingRedirect = async () => {
+        throw new Error("storage blocked");
+      };
+      fake.logout = async () => {
+        throw new Error("storage blocked");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
+      expect(fake.calls).toEqual([["login", normal(B)]]);
+    });
+
+    it("reports offline when that answer cannot be processed and the fallback cannot start", async () => {
+      const { auth, fake, pendingKey } = await switched("/?code=c&state=s", { isLoggedIn: false });
+      fake.handleIncomingRedirect = async () => {
+        throw new Error("storage blocked");
+      };
+      fake.login = async () => {
+        throw new Error("provider down");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, offline: true, error: "storage blocked" });
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+
+    it("reports offline, and drops the record, when a plain reload cannot be checked", async () => {
+      const { auth, fake, pendingKey } = await switched("/", { isLoggedIn: false });
+      fake.handleIncomingRedirect = async () => {
+        throw new Error("storage blocked");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, offline: true, error: "storage blocked" });
+      expect(fake.calls).toEqual([]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+  });
+
+  it("does nothing special with an error and no switch pending", async () => {
+    const { auth, fake } = await signedInOnA();
+    history.replaceState(null, "", "/?error=login_required&state=s");
+    fake.handleIncomingRedirect = async () => ({ isLoggedIn: false });
+    expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("ignores a malformed pending record, and removes it", async () => {
+    for (const raw of ["not json", "null", "[]", JSON.stringify({ webId: "javascript:alert(1)", issuer: B }), JSON.stringify({ webId: BOB, issuer: 42 }), JSON.stringify({ webId: BOB, issuer: "http://pod.lan/" })]) {
+      const { auth, fake, pendingKey } = await signedInOnA();
+      sessionStorage.setItem(pendingKey, raw);
+      history.replaceState(null, "", "/?code=c&state=s");
+      expect(await auth.completeLogin()).toEqual({ loggedIn: true, webId: ME });
+      expect(fake.calls).toEqual([]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    }
   });
 });
