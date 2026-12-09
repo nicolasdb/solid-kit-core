@@ -314,6 +314,31 @@ describe("switchTo a remembered WebID", () => {
     expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
   });
 
+  it("signs in normally at a plain-http issuer away from this machine", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    await auth.switchTo({ webId: "http://pod.lan/bob/profile/card#me", issuer: "http://pod.lan/" });
+    expect(fake.calls).toEqual([
+      ["logout", { logoutType: "app" }],
+      ["login", normal("http://pod.lan/")],
+    ]);
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+
+  it("signs in silently at a plain-http issuer on this machine", async () => {
+    for (const issuer of ["http://localhost:3001/", "http://127.0.0.1:3001/"]) {
+      const { auth, fake } = await signedInOnA();
+      await auth.switchTo({ webId: issuer + "bob/profile/card#me", issuer });
+      expect(fake.calls).toEqual([["login", { ...normal(issuer), prompt: "none" }]]);
+    }
+  });
+
+  it("takes a current issuer that is not a URL as unknown", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    localStorage.setItem(pendingKey.replace(/:switch$/, ":issuer"), "javascript:alert(1)");
+    await auth.switchTo({ webId: ME, issuer: A });
+    expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
+  });
+
   it("refuses a WebID that is not an http(s) URL", async () => {
     const { auth, fake } = await signedInOnA();
     await expect(auth.switchTo({ webId: "javascript:alert(1)", issuer: B })).rejects.toThrow(/http/);
@@ -389,12 +414,50 @@ describe("switchTo a remembered WebID", () => {
       expect(sessionStorage.getItem(pendingKey)).toBeNull();
     });
 
-    it("removes the record even when the session cannot be checked", async () => {
+    it("signs in normally, once, when the provider's answer cannot be processed", async () => {
+      const { auth, fake, pendingKey } = await switched("/?code=c&state=s", { isLoggedIn: false });
+      fake.handleIncomingRedirect = async () => {
+        throw new Error("token exchange failed");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
+      expect(fake.calls).toEqual([
+        ["logout", { logoutType: "app" }],
+        ["login", normal(B)],
+      ]);
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+
+    it("signs in normally even when the unreadable session will not log out", async () => {
+      const { auth, fake } = await switched("/?error=login_required&state=s", { isLoggedIn: false });
+      fake.handleIncomingRedirect = async () => {
+        throw new Error("storage blocked");
+      };
+      fake.logout = async () => {
+        throw new Error("storage blocked");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
+      expect(fake.calls).toEqual([["login", normal(B)]]);
+    });
+
+    it("reports offline when that answer cannot be processed and the fallback cannot start", async () => {
       const { auth, fake, pendingKey } = await switched("/?code=c&state=s", { isLoggedIn: false });
       fake.handleIncomingRedirect = async () => {
         throw new Error("storage blocked");
       };
+      fake.login = async () => {
+        throw new Error("provider down");
+      };
       expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, offline: true, error: "storage blocked" });
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    });
+
+    it("reports offline, and drops the record, when a plain reload cannot be checked", async () => {
+      const { auth, fake, pendingKey } = await switched("/", { isLoggedIn: false });
+      fake.handleIncomingRedirect = async () => {
+        throw new Error("storage blocked");
+      };
+      expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, offline: true, error: "storage blocked" });
+      expect(fake.calls).toEqual([]);
       expect(sessionStorage.getItem(pendingKey)).toBeNull();
     });
   });
@@ -408,7 +471,7 @@ describe("switchTo a remembered WebID", () => {
   });
 
   it("ignores a malformed pending record, and removes it", async () => {
-    for (const raw of ["not json", "null", "[]", JSON.stringify({ webId: "javascript:alert(1)", issuer: B }), JSON.stringify({ webId: BOB, issuer: 42 })]) {
+    for (const raw of ["not json", "null", "[]", JSON.stringify({ webId: "javascript:alert(1)", issuer: B }), JSON.stringify({ webId: BOB, issuer: 42 }), JSON.stringify({ webId: BOB, issuer: "http://pod.lan/" })]) {
       const { auth, fake, pendingKey } = await signedInOnA();
       sessionStorage.setItem(pendingKey, raw);
       history.replaceState(null, "", "/?code=c&state=s");

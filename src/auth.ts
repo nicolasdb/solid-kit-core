@@ -145,6 +145,19 @@ function httpUrl(value: unknown): string | null {
   }
 }
 
+/**
+ * An issuer that may be asked for a silent sign-in: https, or http on this
+ * machine only (a local provider in development). A silent sign-in shows the
+ * person nothing to confirm, so a plain-http provider elsewhere gets the
+ * normal sign-in.
+ */
+function silentIssuer(value: unknown): string | null {
+  const url = httpUrl(value);
+  if (!url) return null;
+  const { protocol, hostname } = new URL(url);
+  return protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? url : null;
+}
+
 /** A trailing slash is not a different issuer. */
 function sameIssuer(a: string, b: string): boolean {
   return a.replace(/\/$/, "") === b.replace(/\/$/, "");
@@ -345,10 +358,28 @@ export function createAuth(options: AuthOptions): Auth {
       if (!parsed || typeof parsed !== "object") return null;
       const { webId, issuer } = parsed as Record<string, unknown>;
       const w = httpUrl(webId);
-      const i = httpUrl(issuer);
+      // Core writes a record only for an issuer it may sign in to silently.
+      const i = silentIssuer(issuer);
       return w && i ? { webId: w, issuer: i } : null;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * The silent switch did not give the WebID asked for: sign in to its issuer
+   * the normal way. Never silent and no pending record, so this happens once.
+   * Resolves the error when the sign-in could not start.
+   */
+  async function fallback(issuer: string): Promise<Error | null> {
+    try {
+      // Best effort: a session that could not be read may not log out either,
+      // and the normal sign-in clears Inrupt's stored session anyway.
+      await endAppSession().catch(() => {});
+      await normalLogin(issuer);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err : new Error(String(err));
     }
   }
 
@@ -366,11 +397,12 @@ export function createAuth(options: AuthOptions): Auth {
 
     const redirectUrl = redirectUrlFrom(window.location.href);
     const clientId = await clientIdFor(redirectUrl);
-    const current = store.get(local, issuerKey);
+    const current = httpUrl(store.get(local, issuerKey));
     // Same issuer: silent would hand back the account last chosen there.
     // No Client ID Document: a dynamic registration is lost on every normal
     // sign-in, so there is no stable client to sign in silently with.
-    if (clientId && !(current && sameIssuer(current, issuer))) {
+    // Plain http away from this machine: nothing silent (silentIssuer).
+    if (clientId && silentIssuer(issuer) && !(current && sameIssuer(current, issuer))) {
       // No endAppSession first: a success replaces the session, a failure
       // makes Inrupt clear it, and completeLogin decides what follows.
       store.set(tab, switchKey, JSON.stringify({ webId, issuer }));
@@ -409,20 +441,20 @@ export function createAuth(options: AuthOptions): Auth {
         const info = await session.handleIncomingRedirect({ restorePreviousSession: true });
         webId = info?.isLoggedIn && info.webId ? info.webId : null;
       } catch (err) {
-        return { loggedIn: false, webId: null, offline: true, error: err instanceof Error ? err.message : String(err) };
+        const error = err instanceof Error ? err.message : String(err);
+        // The answer to a silent switch could not be processed: the record is
+        // already gone, so this is the one chance to reach the WebID asked for.
+        if (pending && returned) {
+          const failed = await fallback(pending.issuer);
+          if (!failed) return { loggedIn: false, webId: null, redirecting: true };
+        }
+        return { loggedIn: false, webId: null, offline: true, error };
       }
 
       if (pending && returned && (webId ? webId !== pending.webId : providerError !== null)) {
-        // The silent switch did not give the WebID asked for: sign in to its
-        // issuer the normal way. Never silent and no pending record, so this
-        // happens once.
-        try {
-          await endAppSession();
-          await normalLogin(pending.issuer);
-          return { loggedIn: false, webId: null, redirecting: true };
-        } catch (err) {
-          return { loggedIn: false, webId: null, error: err instanceof Error ? err.message : String(err) };
-        }
+        const failed = await fallback(pending.issuer);
+        if (!failed) return { loggedIn: false, webId: null, redirecting: true };
+        return { loggedIn: false, webId: null, error: failed.message };
       }
 
       if (webId) return { loggedIn: true, webId };

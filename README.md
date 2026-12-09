@@ -130,8 +130,11 @@ switchTo(target: string | SwitchTarget): Promise<void>
   normal sign-in, where the provider shows its WebID picker. As in 0.1 and 0.2.
 - **A `SwitchTarget`** (a remembered WebID; its issuer is read from the
   profile when empty):
-  - **Another issuer** than the current session's, and this deploy has a
-    Client ID Document (`clientIdFor`): a silent sign-in (`prompt=none`).
+  - **Another issuer** than the current session's, served over https (or
+    http on localhost / 127.0.0.1, for a local provider), and this deploy
+    has a Client ID Document (`clientIdFor`): a silent sign-in
+    (`prompt=none`). A silent sign-in shows nothing to confirm, so a
+    plain-http provider elsewhere always gets the normal sign-in.
     A provider that still has the person's cookie and grant answers with no
     page at all. The current session stays until the answer.
   - **The same issuer**: a normal sign-in. Silent would hand back the account
@@ -140,9 +143,9 @@ switchTo(target: string | SwitchTarget): Promise<void>
     sign-in, since a registration does not survive one.
 
 After a silent sign-in, `completeLogin` checks the answer. The WebID asked
-for: signed in, as usual. Another WebID, or an error (`interaction_required`
-when the provider session ended, `login_required`, `consent_required`…): a
-normal sign-in to that issuer starts at once, and `completeLogin` resolves
+for: signed in, as usual. Another WebID, an error (`interaction_required`
+when the provider session ended, `login_required`, `consent_required`…), or
+an answer the session library could not process: a normal sign-in to that issuer starts at once, and `completeLogin` resolves
 `{ loggedIn: false, webId: null, redirecting: true }`. That sign-in is never
 silent, so it happens once and cannot loop. With `redirecting`, render
 nothing and keep the splash: the page is leaving for the provider.

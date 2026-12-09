@@ -11,12 +11,14 @@ Switching to a remembered WebID without a page, when the provider allows it
 - `switchTo(target: string | SwitchTarget)`: the string form is unchanged
   (end the app's session, then a normal sign-in). The new form,
   `{ webId, issuer? }` (an `Identity` fits as it is), signs in silently
-  (`prompt=none`) when the issuer is not the current session's and the
-  deploy has a Client ID Document; otherwise a normal sign-in. The issuer is
+  (`prompt=none`) when the issuer is not the current session's, is https
+  (or http on localhost / 127.0.0.1) and the deploy has a Client ID
+  Document; otherwise a normal sign-in. The issuer is
   read from the WebID's profile when not given.
 - `completeLogin` checks a silent switch: the WebID asked for is signed in
-  as usual; another WebID, or an error from the provider
-  (`interaction_required`, `login_required`…), starts a normal sign-in to
+  as usual; another WebID, an error from the provider
+  (`interaction_required`, `login_required`…) or an answer that could not
+  be processed starts a normal sign-in to
   that issuer, once, and resolves with the new `LoginState.redirecting`
   (`true`: the page is leaving for the provider, render nothing).
 - Core now keeps the current session's issuer under
