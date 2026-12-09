@@ -339,6 +339,34 @@ describe("switchTo a remembered WebID", () => {
     expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
   });
 
+  it("goes straight to the normal sign-in when that issuer last gave another WebID", async () => {
+    // Signed in once on A as ME: A's last WebID is ME. Then signed out of the app only.
+    const { auth, fake } = await signedInOnA();
+    await auth.endAppSession();
+    fake.calls = [];
+    const OTHER = "https://a.example/other/profile/card#me";
+    await auth.switchTo({ webId: OTHER, issuer: "https://a.example" });
+    expect(fake.calls).toEqual([
+      ["logout", { logoutType: "app" }],
+      ["login", normal("https://a.example")],
+    ]);
+    // The one A gave last is still silent.
+    fake.calls = [];
+    await auth.switchTo({ webId: ME, issuer: A });
+    expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
+  });
+
+  it("keeps a malformed record of last WebIDs as nothing known", async () => {
+    const { auth, fake, pendingKey } = await signedInOnA();
+    const lastKey = pendingKey.replace(/:switch$/, ":last");
+    for (const bad of ["not json", "[]", JSON.stringify({ "https://b.example": "javascript:alert(1)" })]) {
+      localStorage.setItem(lastKey, bad);
+      fake.calls = [];
+      await auth.switchTo({ webId: BOB, issuer: B });
+      expect(fake.calls).toEqual([["login", { ...normal(B), prompt: "none" }]]);
+    }
+  });
+
   it("refuses a WebID that is not an http(s) URL", async () => {
     const { auth, fake } = await signedInOnA();
     await expect(auth.switchTo({ webId: "javascript:alert(1)", issuer: B })).rejects.toThrow(/http/);
@@ -384,6 +412,20 @@ describe("switchTo a remembered WebID", () => {
       fake.calls = [];
       expect(await auth.completeLogin()).toEqual({ loggedIn: true, webId: ME });
       expect(fake.calls).toEqual([]);
+    });
+
+    it("remembers the WebID the issuer gave instead, so the next switch to BOB is not silent", async () => {
+      const { auth, fake } = await switched("/?code=c&state=s", { isLoggedIn: true, webId: ME });
+      await auth.completeLogin();
+      history.replaceState(null, "", "/");
+      fake.calls = [];
+      await auth.endAppSession();
+      fake.calls = [];
+      await auth.switchTo({ webId: BOB, issuer: B });
+      expect(fake.calls).toEqual([
+        ["logout", { logoutType: "app" }],
+        ["login", normal(B)],
+      ]);
     });
 
     it("signs in normally when the provider answered with an error", async () => {

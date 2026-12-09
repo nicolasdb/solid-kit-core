@@ -158,6 +158,9 @@ function silentIssuer(value: unknown): string | null {
   return protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? url : null;
 }
 
+/** Issuers whose last WebID is kept (`<sessionId>:last`); the oldest go first. */
+const MAX_LAST = 16;
+
 /** A trailing slash is not a different issuer. */
 function sameIssuer(a: string, b: string): boolean {
   return a.replace(/\/$/, "") === b.replace(/\/$/, "");
@@ -311,6 +314,45 @@ export function createAuth(options: AuthOptions): Auth {
    * need not be, and the WebID check catches that.
    */
   const issuerKey = `${options.sessionId}:issuer`;
+  /**
+   * The WebID each issuer last gave this app (localStorage), `{ issuer: webId }`,
+   * at most MAX_LAST. A provider with several WebIDs for one person (Community
+   * Solid Server's picker) answers a silent sign-in with the one chosen last
+   * there: when that is not the WebID asked for, the silent try would only
+   * come back to fall back, so the switch goes straight to the normal sign-in.
+   * Only a shortcut: a stale value at worst costs that one round trip, or
+   * shows the picker when silent would have worked (another app chose there).
+   */
+  const lastKey = `${options.sessionId}:last`;
+
+  function lastWebIds(): Record<string, string> {
+    try {
+      const parsed: unknown = JSON.parse(store.get(local, lastKey) ?? "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out: Record<string, string> = {};
+      for (const [issuer, webId] of Object.entries(parsed as Record<string, unknown>)) {
+        const i = httpUrl(issuer);
+        const w = httpUrl(webId);
+        if (i && w) out[i] = w;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function noteLast(issuer: string | null, webId: string): void {
+    const i = httpUrl(issuer);
+    if (!i) return;
+    const key = i.replace(/\/$/, "");
+    const rest = Object.entries(lastWebIds()).filter(([k]) => k !== key);
+    // Most recent last, so the oldest go first when there are too many.
+    store.set(local, lastKey, JSON.stringify(Object.fromEntries([...rest, [key, webId]].slice(-MAX_LAST))));
+  }
+
+  function lastAt(issuer: string): string | null {
+    return lastWebIds()[issuer.replace(/\/$/, "")] ?? null;
+  }
   /** The silent switch in flight (sessionStorage, this tab): `{ webId, issuer }`, nothing else. */
   const switchKey = `${options.sessionId}:switch`;
 
@@ -402,7 +444,9 @@ export function createAuth(options: AuthOptions): Auth {
     // No Client ID Document: a dynamic registration is lost on every normal
     // sign-in, so there is no stable client to sign in silently with.
     // Plain http away from this machine: nothing silent (silentIssuer).
-    if (clientId && silentIssuer(issuer) && !(current && sameIssuer(current, issuer))) {
+    // That issuer last gave another WebID: silent would give that one again.
+    const last = lastAt(issuer);
+    if (clientId && silentIssuer(issuer) && !(current && sameIssuer(current, issuer)) && !(last && last !== webId)) {
       // No endAppSession first: a success replaces the session, a failure
       // makes Inrupt clear it, and completeLogin decides what follows.
       store.set(tab, switchKey, JSON.stringify({ webId, issuer }));
@@ -440,6 +484,8 @@ export function createAuth(options: AuthOptions): Auth {
       try {
         const info = await session.handleIncomingRedirect({ restorePreviousSession: true });
         webId = info?.isLoggedIn && info.webId ? info.webId : null;
+        // Whatever the issuer gave, the WebID asked for or not: what a silent sign-in there gives next.
+        if (webId) noteLast(store.get(local, issuerKey), webId);
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
         // The answer to a silent switch could not be processed: the record is

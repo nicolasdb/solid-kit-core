@@ -139,6 +139,10 @@ switchTo(target: string | SwitchTarget): Promise<void>
     page at all. The current session stays until the answer.
   - **The same issuer**: a normal sign-in. Silent would hand back the account
     last chosen at that provider, not the one asked for.
+  - **An issuer that last gave this app another WebID** (a provider where
+    one person has several, e.g. Community Solid Server's WebID picker): a
+    normal sign-in, for the same reason. Since 0.3.1; before, the silent try
+    came back with the wrong WebID and fell back, one round trip later.
   - **No Client ID Document** (dynamic registration, e.g. localhost): a normal
     sign-in, since a registration does not survive one.
 
@@ -163,9 +167,12 @@ What core keeps for this, and nothing more: the current session's issuer
 under `<sessionId>:issuer` in localStorage (written when a sign-in starts,
 removed when `completeLogin` finds no session and on `logout` /
 `endAppSession`; only a shortcut, since a stale value is caught by the
-WebID check), and the switch in flight, `{ webId, issuer }`, under
+WebID check), the switch in flight, `{ webId, issuer }`, under
 `<sessionId>:switch` in sessionStorage, removed as soon as `completeLogin`
-reads it.
+reads it, and the WebID each issuer last gave this app, `{ issuer: webId }`
+for at most 16 issuers, under `<sessionId>:last` in localStorage (kept
+across sign-outs, like the provider's own choice; only a shortcut: a stale
+value costs one round trip, or shows the picker once).
 
 ## What it does not cover
 
