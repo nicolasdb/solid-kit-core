@@ -8,6 +8,7 @@ export {
   type Auth,
   type AuthOptions,
   type LoginState,
+  type SwitchTarget,
 } from "./auth.js";
 export {
   SolidAccount,

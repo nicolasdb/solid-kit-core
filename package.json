@@ -1,6 +1,6 @@
 {
   "name": "solid-kit-core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "The protocol-shaped part of solid-kit, shared as a versioned package: Solid sign-in with any provider, switching WebID, remembered identities.",
   "license": "Apache-2.0",
   "repository": {

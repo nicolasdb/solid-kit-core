@@ -14,7 +14,7 @@ files stay copied from the kit, because they are meant to differ per app.
 Apps depend on the release asset, pinned by version (like an image tag):
 
 ```sh
-npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.2.0/solid-kit-core-0.2.0.tgz
+npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.3.0/solid-kit-core-0.3.0.tgz
 npm install @inrupt/solid-client@^3 @inrupt/solid-client-authn-browser@^5   # peer dependencies
 ```
 
@@ -71,6 +71,14 @@ Properties (each one redraws, and an open menu stays open):
 | `todo` | Steps left: a dot on the avatar and a count in its label. |
 | `prompt`, `signInLabel` | Signed out: the words before the button, and its label (default "Sign in"). |
 
+Signed out, with WebIDs remembered in `identities`, they are listed between
+the prompt and the button: the same `switch-list` / `switch-row` /
+`switch-pick` / `switch-forget` rows and the same events as the signed-in
+menu (no "Forget these"). The list sits directly in `div.account`, not in an
+`.account-pop`: a skin that styles the rows only inside the pop-up needs a
+rule for `.account > .switch-list` too. Nothing remembered: just the prompt
+and the button, as before.
+
 Events bubble and are composed, none can be cancelled. The element never
 signs anyone in or out: it says what was chosen, and the app does it, since
 it has its own state to clear first. Forgetting a remembered WebID is the
@@ -79,7 +87,7 @@ one thing it does itself, in the store it was given.
 | Event | `detail` | When |
 |---|---|---|
 | `solid-account-signin` | – | Signed out, the button. |
-| `solid-account-switch` | `{ kind: "identity", identity }`, `{ kind: "another" }`, `{ kind: "provider" }` | A remembered WebID, "Another WebID…", "Another provider…". |
+| `solid-account-switch` | `{ kind: "identity", identity }`, `{ kind: "another" }`, `{ kind: "provider" }` | A remembered WebID (signed in or out), "Another WebID…", "Another provider…". |
 | `solid-account-signout` | – | "Sign out". |
 | `solid-account-forget` | `{ webIds }` | After the store forgot them. |
 
@@ -99,7 +107,8 @@ account.addEventListener("solid-account-signout", async () => {
 });
 account.addEventListener("solid-account-switch", async (e) => {
   const choice = e.detail;
-  if (choice.kind === "identity") await auth.switchTo(choice.identity.issuer || choice.identity.webId);
+  // The identity itself, not its issuer: silent when it can be (see "Switching WebID").
+  if (choice.kind === "identity") await auth.switchTo({ webId: choice.identity.webId, issuer: choice.identity.issuer });
   else if (choice.kind === "another") await auth.switchTo(<currentIssuer>); // same provider, another account
   else {
     await auth.logout(); // another provider: start from the app's sign-in screen
@@ -108,10 +117,54 @@ account.addEventListener("solid-account-switch", async (e) => {
 });
 ```
 
+## Switching WebID
+
+`switchTo` takes a string or a `SwitchTarget`:
+
+```ts
+interface SwitchTarget { webId: string; issuer?: string } // an Identity fits as it is
+switchTo(target: string | SwitchTarget): Promise<void>
+```
+
+- **A string** (an issuer URL or a WebID): end this app's session, then a
+  normal sign-in, where the provider shows its WebID picker. As in 0.1 and 0.2.
+- **A `SwitchTarget`** (a remembered WebID; its issuer is read from the
+  profile when empty):
+  - **Another issuer** than the current session's, and this deploy has a
+    Client ID Document (`clientIdFor`): a silent sign-in (`prompt=none`).
+    A provider that still has the person's cookie and grant answers with no
+    page at all. The current session stays until the answer.
+  - **The same issuer**: a normal sign-in. Silent would hand back the account
+    last chosen at that provider, not the one asked for.
+  - **No Client ID Document** (dynamic registration, e.g. localhost): a normal
+    sign-in, since a registration does not survive one.
+
+After a silent sign-in, `completeLogin` checks the answer. The WebID asked
+for: signed in, as usual. Another WebID, or an error (`interaction_required`
+when the provider session ended, `login_required`, `consent_required`…): a
+normal sign-in to that issuer starts at once, and `completeLogin` resolves
+`{ loggedIn: false, webId: null, redirecting: true }`. That sign-in is never
+silent, so it happens once and cannot loop. With `redirecting`, render
+nothing and keep the splash: the page is leaving for the provider.
+
+```ts
+const state = await auth.completeLogin();
+if (state.redirecting) return; // keep the splash
+```
+
+What core keeps for this, and nothing more: the current session's issuer
+under `<sessionId>:issuer` in localStorage (written when a sign-in starts,
+removed when `completeLogin` finds no session and on `logout` /
+`endAppSession`; only a shortcut, since a stale value is caught by the
+WebID check), and the switch in flight, `{ webId, issuer }`, under
+`<sessionId>:switch` in sessionStorage, removed as soon as `completeLogin`
+reads it.
+
 ## What it does not cover
 
 Unit tests pin the issuer messages, the Client ID Document rules, the storage
-key, the order of a switch, and the remembered identities. Signing in against a
+key, the order of a switch, which switch is silent and what follows its
+answer, and the remembered identities. Signing in against a
 real provider is not covered: each app's `docs/manual-tests.md` is, and a
 version is not validated until that has been run in one app.
 

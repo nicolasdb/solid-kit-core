@@ -333,3 +333,65 @@ describe("review fixes", () => {
     ]);
   });
 });
+
+describe("signed out, with WebIDs remembered on this browser", () => {
+  beforeEach(() => {
+    account = make({ prompt: "On the map already?", identities: store });
+  });
+
+  it("lists them inline between the prompt and the sign-in button", () => {
+    const box = account.querySelector("div.account")!;
+    expect([...box.children].map((c) => c.className)).toEqual(["account-prompt", "switch-list", "account-signin"]);
+    expect(account.querySelector("details")).toBeNull();
+    const rows = [...account.querySelectorAll<HTMLElement>("ul.switch-list > li.switch-row")];
+    expect(rows.map((r) => r.dataset.webid)).toEqual([ME, BOB, ANN]);
+    expect(rows[0].querySelector(".switch-pick")?.textContent).toBe("Atelieratelier.pod.example/profile/card");
+    expect(rows[2].querySelector(".switch-forget")?.getAttribute("aria-label")).toBe("Forget ann.other.example/profile/card on this browser");
+    expect(account.querySelector('[data-action="forget-all"]')).toBeNull();
+  });
+
+  it("asks to switch to the one picked, and still to sign in with the button", () => {
+    const switches = events("solid-account-switch");
+    const signins = events("solid-account-signin");
+    account.querySelector<HTMLElement>(`[data-webid="${BOB}"] .switch-pick`)!.click();
+    account.querySelector<HTMLElement>(".account-signin")!.click();
+    expect(switches.map((e) => e.detail)).toEqual([{ kind: "identity", identity: { webId: BOB, issuer: "https://pod.example/", name: "Bob" } }]);
+    expect(switches[0].bubbles && switches[0].composed && !switches[0].cancelable).toBe(true);
+    expect(signins).toHaveLength(1);
+  });
+
+  it("forgets one, moves focus to the next ×, then to the sign-in button", () => {
+    const seen = events("solid-account-forget");
+    account.querySelector<HTMLElement>(`[data-webid="${BOB}"] .switch-forget`)!.click();
+    expect(store.list().map((i) => i.webId)).toEqual([ME, ANN]);
+    expect(seen.map((e) => e.detail)).toEqual([{ webIds: [BOB] }]);
+    expect(document.activeElement?.closest<HTMLElement>(".switch-row")?.dataset.webid).toBe(ANN);
+    account.querySelector<HTMLElement>(`[data-webid="${ANN}"] .switch-forget`)!.click();
+    account.querySelector<HTMLElement>(`[data-webid="${ME}"] .switch-forget`)!.click();
+    expect(account.querySelector(".switch-list")).toBeNull();
+    expect(document.activeElement).toBe(account.querySelector(".account-signin"));
+  });
+
+  it("keeps a name from a pod as text", () => {
+    const evil = "<img src=x onerror=alert(1)>";
+    store.remember({ webId: BOB, name: evil });
+    account.identities = store;
+    expect(account.querySelector("img")).toBeNull();
+    expect(account.querySelector(`[data-webid="${BOB}"] .switch-pick span`)?.textContent).toBe(evil);
+  });
+
+  it("is the plain sign-in when nothing is remembered", () => {
+    store.forgetAll();
+    account.identities = store;
+    const box = account.querySelector("div.account")!;
+    expect([...box.children].map((c) => c.className)).toEqual(["account-prompt", "account-signin"]);
+    expect(account.querySelector("ul")).toBeNull();
+  });
+
+  it("lists them once signed out, and only the others once signed in", () => {
+    account.webId = ME;
+    expect([...account.querySelectorAll<HTMLElement>(".switch-row")].map((r) => r.dataset.webid)).toEqual([BOB, ANN]);
+    account.webId = null;
+    expect([...account.querySelectorAll<HTMLElement>(".switch-row")].map((r) => r.dataset.webid)).toEqual([ME, BOB, ANN]);
+  });
+});

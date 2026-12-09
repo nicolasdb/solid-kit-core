@@ -9,8 +9,10 @@
  * it (an app has its own state to clear first). Forgetting a remembered WebID
  * is the one thing it does on its own, in the identities store it is given.
  *
- * Signed out (no webId): one button, "Sign in" (signInLabel), after an optional
- * prompt ("On the map already?").
+ * Signed out (no webId): an optional prompt ("On the map already?"), then the
+ * WebIDs remembered on this browser if there are any (the same switch-list
+ * rows as the signed-in menu, inline, not in a pop-up; picking one asks to
+ * switch to it), then one button, "Sign in" (signInLabel), for a new one.
  *
  * Class names: account, account-menu (the <details>), avatar, account-name,
  * caret, account-pop, account-sec, menu-link, meta, switch-list, switch-row,
@@ -52,7 +54,7 @@ export interface SolidAccountProps {
   webId: string | null;
   /** The name to show; the WebID, shortened, when null. */
   name: string | null;
-  /** Remembered WebIDs on this browser; the current one is left out of the list. Without it, no list and no "Forget". */
+  /** Remembered WebIDs on this browser; the current one is left out of the list. Signed out, they are listed above the sign-in button. Without it, no list and no "Forget". */
   identities: Identities | null;
   /** The app's own links under the name. */
   links: AccountLink[];
@@ -259,10 +261,11 @@ export class SolidAccount extends Base implements SolidAccountProps {
     const left = new Set(store.list().map((i) => i.webId));
     const forgotten = gone.filter((w) => !left.has(w));
     // The button pressed is gone after the redraw: focus goes to the × now in
-    // its place (or the last one), or to "Another WebID…", rather than to the page.
+    // its place (or the last one), or to "Another WebID…" (signed out: the
+    // sign-in button), rather than to the page.
     this.#render();
     const forgets = this.querySelectorAll<HTMLElement>(".switch-forget");
-    (forgets[Math.min(at, forgets.length - 1)] ?? this.querySelector<HTMLElement>('[data-action="another"]'))?.focus();
+    (forgets[Math.min(at, forgets.length - 1)] ?? this.querySelector<HTMLElement>('[data-action="another"], .account-signin'))?.focus();
     if (forgotten.length) this.#emit("solid-account-forget", { webIds: forgotten });
   }
 
@@ -305,8 +308,30 @@ export class SolidAccount extends Base implements SolidAccountProps {
   #signedOut(): HTMLElement {
     const box = el("div", { class: "account" });
     if (this.#prompt) box.append(el("span", { class: "account-prompt" }, this.#prompt));
+    // No list at all when nothing is remembered: exactly the 0.2 sign-in.
+    const remembered = this.#others();
+    if (remembered.length) box.append(this.#switchList(remembered));
     box.append(el("button", { type: "button", class: "account-signin" }, this.#signInLabel));
     return box;
+  }
+
+  /** The remembered WebIDs, each a button to switch to it and a × to forget it. Signed in and signed out alike. */
+  #switchList(identities: Identity[]): HTMLUListElement {
+    const list = el("ul", { class: "switch-list" });
+    for (const i of identities) {
+      const label = i.name ?? shortWebId(i.webId);
+      const pick = el("button", { type: "button", class: "menu-link switch-pick" }, el("span", {}, label));
+      if (i.name) pick.append(el("span", { class: "meta" }, shortWebId(i.webId)));
+      list.append(
+        el(
+          "li",
+          { class: "switch-row", "data-webid": i.webId },
+          pick,
+          el("button", { type: "button", class: "switch-forget", "aria-label": `Forget ${label} on this browser` }, "×"),
+        ),
+      );
+    }
+    return list;
   }
 
   #signedIn(webId: string, open: boolean): HTMLElement {
@@ -341,23 +366,7 @@ export class SolidAccount extends Base implements SolidAccountProps {
 
     const others = this.#others();
     // Nothing is drawn for an empty list: an empty box would show as a blank, hoverable row.
-    if (others.length) {
-      const list = el("ul", { class: "switch-list" });
-      for (const i of others) {
-        const label = i.name ?? shortWebId(i.webId);
-        const pick = el("button", { type: "button", class: "menu-link switch-pick" }, el("span", {}, label));
-        if (i.name) pick.append(el("span", { class: "meta" }, shortWebId(i.webId)));
-        list.append(
-          el(
-            "li",
-            { class: "switch-row", "data-webid": i.webId },
-            pick,
-            el("button", { type: "button", class: "switch-forget", "aria-label": `Forget ${label} on this browser` }, "×"),
-          ),
-        );
-      }
-      pop.append(el("div", { class: "account-sec" }, list));
-    }
+    if (others.length) pop.append(el("div", { class: "account-sec" }, this.#switchList(others)));
 
     const more = el(
       "div",
