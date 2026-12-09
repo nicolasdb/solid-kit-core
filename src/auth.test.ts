@@ -21,7 +21,9 @@ class FakeSession {
     return { isLoggedIn: true, webId: "https://pod.example/me#me" };
   }
   async login(o: unknown) {
-    this.calls.push(["login", o]);
+    // A hint rides on handleRedirect (see hintedRedirect): recorded as the WebID it carries.
+    const { handleRedirect, ...rest } = (o ?? {}) as { handleRedirect?: { loginHint?: string } };
+    this.calls.push(["login", handleRedirect ? { ...rest, loginHint: handleRedirect.loginHint } : o]);
   }
   async logout(o?: unknown) {
     this.calls.push(["logout", o]);
@@ -44,7 +46,7 @@ vi.mock("@inrupt/solid-client", () => ({
   getUrl: (...a: unknown[]) => mockGetUrl(...a),
 }));
 
-const { clientIdFor, createAuth, discoverOidcIssuer, redirectUrlFrom, restoredAddress } = await import("./auth");
+const { clientIdFor, createAuth, discoverOidcIssuer, redirectUrlFrom, restoredAddress, withLoginHint } = await import("./auth");
 
 beforeEach(() => {
   mockGetSolidDataset.mockReset();
@@ -103,6 +105,15 @@ describe("discoverOidcIssuer", () => {
 
     expect(message).toMatch(/no solid:oidcIssuer/i);
     expect(message).toMatch(/pod's address/i);
+  });
+});
+
+describe("withLoginHint", () => {
+  it("adds the WebID as login_hint, keeping every other parameter", () => {
+    const url = new URL(withLoginHint("https://idp.example/auth?client_id=c&prompt=consent", "https://idp.example/me/profile/card#me"));
+    expect(url.searchParams.get("login_hint")).toBe("https://idp.example/me/profile/card#me");
+    expect(url.searchParams.get("client_id")).toBe("c");
+    expect(url.searchParams.get("prompt")).toBe("consent");
   });
 });
 
@@ -184,6 +195,20 @@ describe("createAuth", () => {
     ]);
   });
 
+  it("hints the WebID when signing in with one, not with an issuer", async () => {
+    const auth = createAuth({ sessionId: "app-h", clientName: "H" });
+    const fake = auth.getSession() as unknown as FakeSession;
+    mockGetSolidDataset.mockResolvedValue({});
+    mockGetThing.mockReturnValue({});
+    mockGetUrl.mockReturnValue("https://pod.example/");
+    vi.stubGlobal("fetch", async () => new Response("", { status: 404 }));
+    await auth.loginWithIdentifier("https://pod.example/me/profile/card#me");
+    vi.unstubAllGlobals();
+    expect(fake.calls).toEqual([
+      ["login", { oidcIssuer: "https://pod.example/", redirectUrl: "http://localhost:3000/", clientName: "H", loginHint: "https://pod.example/me/profile/card#me" }],
+    ]);
+  });
+
   it("switches by ending only the app's session, then signing in", async () => {
     const auth = createAuth({ sessionId: "app-d", clientName: "D" });
     const fake = auth.getSession() as unknown as FakeSession;
@@ -252,11 +277,13 @@ describe("switchTo a remembered WebID", () => {
     return { auth, fake, pendingKey: `switch-${n}:switch` };
   }
 
-  const normal = (oidcIssuer: string, clientId = true) => ({
+  /** A sign-in at this issuer; with a WebID, the login_hint core sends for it. */
+  const normal = (oidcIssuer: string, clientId = true, loginHint?: string) => ({
     oidcIssuer,
     redirectUrl: HERE,
     clientName: "S",
     ...(clientId ? { clientId: CLIENT_ID } : {}),
+    ...(loginHint ? { loginHint } : {}),
   });
 
   it("keeps the string form as it was: end the app's session, then a normal sign-in", async () => {
@@ -272,7 +299,7 @@ describe("switchTo a remembered WebID", () => {
   it("signs in silently at another issuer, keeping the current session, and notes what it asked for", async () => {
     const { auth, fake, pendingKey } = await signedInOnA();
     await auth.switchTo({ webId: BOB, issuer: B });
-    expect(fake.calls).toEqual([["login", { ...normal(B), prompt: "none" }]]);
+    expect(fake.calls).toEqual([["login", { ...normal(B, true, BOB), prompt: "none" }]]);
     expect(JSON.parse(sessionStorage.getItem(pendingKey)!)).toEqual({ webId: BOB, issuer: B });
   });
 
@@ -283,7 +310,7 @@ describe("switchTo a remembered WebID", () => {
     mockGetUrl.mockReturnValue(B);
     await auth.switchTo({ webId: BOB, issuer: "" });
     expect(mockGetSolidDataset).toHaveBeenCalledWith("https://b.example/bob/profile/card");
-    expect(fake.calls).toEqual([["login", { ...normal(B), prompt: "none" }]]);
+    expect(fake.calls).toEqual([["login", { ...normal(B, true, BOB), prompt: "none" }]]);
   });
 
   it("signs in normally at the current issuer, a trailing slash being the same issuer", async () => {
@@ -291,7 +318,7 @@ describe("switchTo a remembered WebID", () => {
     await auth.switchTo({ webId: "https://a.example/other/profile/card#me", issuer: "https://a.example" });
     expect(fake.calls).toEqual([
       ["logout", { logoutType: "app" }],
-      ["login", normal("https://a.example")],
+      ["login", normal("https://a.example", true, "https://a.example/other/profile/card#me")],
     ]);
     expect(sessionStorage.getItem(pendingKey)).toBeNull();
   });
@@ -301,7 +328,7 @@ describe("switchTo a remembered WebID", () => {
     await auth.switchTo({ webId: BOB, issuer: B });
     expect(fake.calls).toEqual([
       ["logout", { logoutType: "app" }],
-      ["login", normal(B, false)],
+      ["login", normal(B, false, BOB)],
     ]);
     expect(sessionStorage.getItem(pendingKey)).toBeNull();
   });
@@ -311,7 +338,7 @@ describe("switchTo a remembered WebID", () => {
     await auth.logout();
     fake.calls = [];
     await auth.switchTo({ webId: ME, issuer: A });
-    expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
+    expect(fake.calls).toEqual([["login", { ...normal(A, true, ME), prompt: "none" }]]);
   });
 
   it("signs in normally at a plain-http issuer away from this machine", async () => {
@@ -319,7 +346,7 @@ describe("switchTo a remembered WebID", () => {
     await auth.switchTo({ webId: "http://pod.lan/bob/profile/card#me", issuer: "http://pod.lan/" });
     expect(fake.calls).toEqual([
       ["logout", { logoutType: "app" }],
-      ["login", normal("http://pod.lan/")],
+      ["login", normal("http://pod.lan/", true, "http://pod.lan/bob/profile/card#me")],
     ]);
     expect(sessionStorage.getItem(pendingKey)).toBeNull();
   });
@@ -328,7 +355,7 @@ describe("switchTo a remembered WebID", () => {
     for (const issuer of ["http://localhost:3001/", "http://127.0.0.1:3001/"]) {
       const { auth, fake } = await signedInOnA();
       await auth.switchTo({ webId: issuer + "bob/profile/card#me", issuer });
-      expect(fake.calls).toEqual([["login", { ...normal(issuer), prompt: "none" }]]);
+      expect(fake.calls).toEqual([["login", { ...normal(issuer, true, issuer + "bob/profile/card#me"), prompt: "none" }]]);
     }
   });
 
@@ -336,7 +363,7 @@ describe("switchTo a remembered WebID", () => {
     const { auth, fake, pendingKey } = await signedInOnA();
     localStorage.setItem(pendingKey.replace(/:switch$/, ":issuer"), "javascript:alert(1)");
     await auth.switchTo({ webId: ME, issuer: A });
-    expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
+    expect(fake.calls).toEqual([["login", { ...normal(A, true, ME), prompt: "none" }]]);
   });
 
   it("goes straight to the normal sign-in when that issuer last gave another WebID", async () => {
@@ -348,13 +375,13 @@ describe("switchTo a remembered WebID", () => {
     await auth.switchTo({ webId: OTHER, issuer: "https://a.example" });
     expect(fake.calls).toEqual([
       ["logout", { logoutType: "app" }],
-      ["login", normal("https://a.example")],
+      ["login", normal("https://a.example", true, OTHER)],
     ]);
     // The one A gave last is still silent (from no session: the normal sign-in above made A current).
     await auth.endAppSession();
     fake.calls = [];
     await auth.switchTo({ webId: ME, issuer: A });
-    expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
+    expect(fake.calls).toEqual([["login", { ...normal(A, true, ME), prompt: "none" }]]);
   });
 
   it("keeps a malformed record of last WebIDs as nothing known", async () => {
@@ -363,7 +390,7 @@ describe("switchTo a remembered WebID", () => {
       localStorage.setItem(pendingKey.replace(/:switch$/, ":last"), bad);
       fake.calls = [];
       await auth.switchTo({ webId: BOB, issuer: B });
-      expect(fake.calls).toEqual([["login", { ...normal(B), prompt: "none" }]]);
+      expect(fake.calls).toEqual([["login", { ...normal(B, true, BOB), prompt: "none" }]]);
     }
   });
 
@@ -405,7 +432,7 @@ describe("switchTo a remembered WebID", () => {
       // No prompt: the fallback is never silent, so it cannot loop.
       expect(fake.calls).toEqual([
         ["logout", { logoutType: "app" }],
-        ["login", normal(B)],
+        ["login", normal(B, true, BOB)],
       ]);
       expect(sessionStorage.getItem(pendingKey)).toBeNull();
       // The record went with the first call: the same answer again changes nothing.
@@ -424,7 +451,7 @@ describe("switchTo a remembered WebID", () => {
       await auth.switchTo({ webId: BOB, issuer: B });
       expect(fake.calls).toEqual([
         ["logout", { logoutType: "app" }],
-        ["login", normal(B)],
+        ["login", normal(B, true, BOB)],
       ]);
     });
 
@@ -436,7 +463,7 @@ describe("switchTo a remembered WebID", () => {
       expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
       expect(fake.calls).toEqual([
         ["logout", { logoutType: "app" }],
-        ["login", normal(B)],
+        ["login", normal(B, true, BOB)],
       ]);
       expect(sessionStorage.getItem(pendingKey)).toBeNull();
     });
@@ -464,7 +491,7 @@ describe("switchTo a remembered WebID", () => {
       expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
       expect(fake.calls).toEqual([
         ["logout", { logoutType: "app" }],
-        ["login", normal(B)],
+        ["login", normal(B, true, BOB)],
       ]);
       expect(sessionStorage.getItem(pendingKey)).toBeNull();
     });
@@ -478,7 +505,7 @@ describe("switchTo a remembered WebID", () => {
         throw new Error("storage blocked");
       };
       expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, redirecting: true });
-      expect(fake.calls).toEqual([["login", normal(B)]]);
+      expect(fake.calls).toEqual([["login", normal(B, true, BOB)]]);
     });
 
     it("reports offline when that answer cannot be processed and the fallback cannot start", async () => {

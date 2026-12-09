@@ -3,6 +3,18 @@
 Versions follow semver: a patch never changes what an app calls; a minor adds;
 a major changes or removes something, and says here what an app has to do.
 
+## 0.3.2
+
+Adds only.
+
+- Every sign-in for a known WebID (a switch, its fallback, `loginWithIdentifier`
+  with a WebID) sends it as OIDC `login_hint`. A provider that reads it may
+  preselect that WebID: the solid-css-overlay consent page does, among the
+  account's own WebIDs only (solid-kit ADR 016). Any other provider ignores
+  it. Sent through Inrupt's `handleRedirect` login option, which hands over
+  the authorization URL: Inrupt 5 has no option for extra parameters.
+- `withLoginHint(authorizationUrl, webId)` is exported.
+
 ## 0.3.1
 
 Nothing an app calls changes.
