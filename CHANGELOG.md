@@ -3,6 +3,19 @@
 Versions follow semver: a patch never changes what an app calls; a minor adds;
 a major changes or removes something, and says here what an app has to do.
 
+## 0.3.1
+
+Nothing an app calls changes.
+
+- A switch to a remembered WebID goes straight to the normal sign-in when
+  that issuer last gave this app another WebID. A provider with several
+  WebIDs for one person (Community Solid Server's picker) answers a silent
+  sign-in with the one chosen last there, so the silent try only came back
+  to fall back: one round trip and a flash of the app for nothing, and a
+  switch that looked silent one time and not the next.
+- Kept for it: `<sessionId>:last` in localStorage, `{ issuer: webId }`,
+  at most 16 issuers.
+
 ## 0.3.0
 
 Switching to a remembered WebID without a page, when the provider allows it
