@@ -30,7 +30,7 @@ import { createAuth } from "solid-kit-core";
 import { APP_NAME, SESSION_ID } from "../config";
 
 export {
-  clientIdFor, discoverOidcIssuer, redirectUrlFrom, resolveOidcIssuer, restoredAddress, type LoginState,
+  clientIdFor, discoverOidcIssuer, redirectUrlFrom, resolveOidcIssuer, restoredAddress, type LoginState, type SwitchTarget,
 } from "solid-kit-core";
 
 const auth = createAuth({ sessionId: SESSION_ID, clientName: APP_NAME });
@@ -151,6 +151,10 @@ nothing and keep the splash: the page is leaving for the provider.
 const state = await auth.completeLogin();
 if (state.redirecting) return; // keep the splash
 ```
+
+When a silent switch fails, Inrupt still emits `EVENTS.ERROR` on the
+session: an app that shows a message on that event should not show it when
+`completeLogin` resolves `redirecting`.
 
 What core keeps for this, and nothing more: the current session's issuer
 under `<sessionId>:issuer` in localStorage (written when a sign-in starts,
