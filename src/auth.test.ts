@@ -350,17 +350,17 @@ describe("switchTo a remembered WebID", () => {
       ["logout", { logoutType: "app" }],
       ["login", normal("https://a.example")],
     ]);
-    // The one A gave last is still silent.
+    // The one A gave last is still silent (from no session: the normal sign-in above made A current).
+    await auth.endAppSession();
     fake.calls = [];
     await auth.switchTo({ webId: ME, issuer: A });
     expect(fake.calls).toEqual([["login", { ...normal(A), prompt: "none" }]]);
   });
 
   it("keeps a malformed record of last WebIDs as nothing known", async () => {
-    const { auth, fake, pendingKey } = await signedInOnA();
-    const lastKey = pendingKey.replace(/:switch$/, ":last");
     for (const bad of ["not json", "[]", JSON.stringify({ "https://b.example": "javascript:alert(1)" })]) {
-      localStorage.setItem(lastKey, bad);
+      const { auth, fake, pendingKey } = await signedInOnA();
+      localStorage.setItem(pendingKey.replace(/:switch$/, ":last"), bad);
       fake.calls = [];
       await auth.switchTo({ webId: BOB, issuer: B });
       expect(fake.calls).toEqual([["login", { ...normal(B), prompt: "none" }]]);
