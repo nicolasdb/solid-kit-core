@@ -14,7 +14,7 @@ files stay copied from the kit, because they are meant to differ per app.
 Apps depend on the release asset, pinned by version (like an image tag):
 
 ```sh
-npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.3.0/solid-kit-core-0.3.0.tgz
+npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.3.2/solid-kit-core-0.3.2.tgz
 npm install @inrupt/solid-client@^3 @inrupt/solid-client-authn-browser@^5   # peer dependencies
 ```
 
@@ -39,6 +39,38 @@ export const { completeLogin, loginWithIdentifier, switchTo, logout, endAppSessi
 
 `SESSION_ID` **must be unique per app**: two apps on one origin sharing an id
 clobber each other's tokens. For "Switch WebID", `createIdentities("<app>:identities")`.
+
+`createAuth` options:
+
+| Option | |
+|---|---|
+| `sessionId` | Required. The session's storage key, unique per app. |
+| `clientName` | Required. The name a provider shows when this deploy has no Client ID Document. |
+| `restoreAddress` | Default `true`: after a reload restores the session (a round trip through the provider, which returns without the `#…`), the address bar is put back where it was (`restoredAddress`, same origin only). Set `false` in an app without hash routes, or one that restores its own address. |
+
+`withLoginHint(authorizationUrl, webId)` returns the authorization URL with
+`login_hint` set to that WebID; core uses it for every sign-in to a known
+WebID (see "Switching WebID").
+
+## Remembered identities
+
+`createIdentities(key)` keeps the WebIDs signed in on this browser, for
+"Switch WebID" and `<solid-account>`. `key` is the app's own
+(`"backoffice:identities"`): apps on one origin share localStorage, and a
+shared list would offer one app's accounts in another.
+
+```ts
+interface Identity { webId: string; issuer: string; name: string | null } // issuer "" while unknown
+```
+
+| Member | |
+|---|---|
+| `list()` | Most recent first, at most `MAX_IDENTITIES` (8). Malformed or duplicate entries are dropped. |
+| `remember({ webId, issuer?, name? })` | Puts this WebID first; a field left out keeps what was known. |
+| `forget(webId)`, `forgetAll()` | The only ways an identity leaves the list: signing out keeps it. |
+| `key` | The storage key given. |
+
+Only those three fields are ever stored: no token, nothing on a pod.
 
 ## `<solid-account>`
 
@@ -167,16 +199,20 @@ When a silent switch fails, Inrupt still emits `EVENTS.ERROR` on the
 session: an app that shows a message on that event should not show it when
 `completeLogin` resolves `redirecting`.
 
-What core keeps for this, and nothing more: the current session's issuer
-under `<sessionId>:issuer` in localStorage (written when a sign-in starts,
-removed when `completeLogin` finds no session and on `logout` /
-`endAppSession`; only a shortcut, since a stale value is caught by the
-WebID check), the switch in flight, `{ webId, issuer }`, under
-`<sessionId>:switch` in sessionStorage, removed as soon as `completeLogin`
-reads it, and the WebID each issuer last gave this app, `{ issuer: webId }`
-for at most 16 issuers, under `<sessionId>:last` in localStorage (kept
-across sign-outs, like the provider's own choice; only a shortcut: a stale
-value costs one round trip, or shows the picker once).
+## Storage keys
+
+What core keeps, and nothing more (the session itself is in the Inrupt
+library's own storage, under `sessionId`):
+
+| Key | Storage | Contents | Lifetime |
+|---|---|---|---|
+| `<sessionId>:issuer` | localStorage | The current session's issuer. | Written when a sign-in starts; removed when `completeLogin` finds no session, and on `logout` / `endAppSession`. A shortcut only: a stale value is caught by the WebID check. |
+| `<sessionId>:switch` | sessionStorage (this tab) | The silent switch in flight, `{ webId, issuer }`. | Removed as soon as `completeLogin` reads it. |
+| `<sessionId>:last` | localStorage | The WebID each issuer last gave this app, `{ issuer: webId }`, issuer without trailing slash, at most 16 issuers (oldest dropped). | Kept across sign-outs, like the provider's own choice. A shortcut only: a stale value costs one round trip, or shows the picker once. |
+| the `createIdentities` key (e.g. `backoffice:identities`) | localStorage | Up to 8 `{ webId, issuer, name }`, most recent first. | Until `forget` / `forgetAll`. |
+
+Blocked storage (a sandboxed frame, privacy settings) reads as empty and
+drops writes: none of these is what the session depends on.
 
 ## What it does not cover
 
