@@ -3,6 +3,28 @@
 Versions follow semver: a patch never changes what an app calls; a minor adds;
 a major changes or removes something, and says here what an app has to do.
 
+## 0.4.0
+
+Adds only: nothing an app already calls from this package changes.
+
+- `createConditional({ fetch })` returns `readWithEtag`, `writeIfMatch` and
+  `updateDocument`: read a document with its ETag, and save it only if it has
+  not changed since. `fetch` is the app's authenticated fetch and is required:
+  there is no fallback to the global one.
+- Types `Conditional`, `ConditionalOptions`, `ConditionalError`,
+  `DocumentSnapshot`, `WriteOptions`.
+
+An app that moves from its own copy of `conditional.ts` will notice:
+
+- **Saving without an ETag is now refused.** `writeIfMatch` with a null,
+  empty or `*` ETag used to overwrite whatever was there. It now throws a
+  `ConditionalError` with code `no-etag` and no `status`, and sends nothing;
+  `updateDocument` does the same after a read that brought no ETag. To
+  overwrite on purpose, pass `{ overwrite: true }` as the fifth argument of
+  `writeIfMatch`. `updateDocument` has no such option.
+- The functions come from `createConditional`, so the app keeps a short
+  `src/lib/conditional.ts` (in the README) and its imports stay as they are.
+
 ## 0.3.2
 
 Adds only.

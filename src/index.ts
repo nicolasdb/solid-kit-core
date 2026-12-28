@@ -21,3 +21,11 @@ export {
   type SolidAccountEventMap,
 } from "./account.js";
 export { createIdentities, MAX_IDENTITIES, type Identities, type Identity } from "./identities.js";
+export {
+  createConditional,
+  type Conditional,
+  type ConditionalOptions,
+  type ConditionalError,
+  type DocumentSnapshot,
+  type WriteOptions,
+} from "./conditional.js";

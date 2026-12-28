@@ -13,6 +13,7 @@ Why: people, agents and other apps write to the same pod, so a kept copy can be 
 - Never skip the request because a copy exists
 - **Worst mistake:** writing from a kept copy or from what the screen holds, with nothing to detect a change. It erases someone else's change with no error
 - Both kinds of read use `cache: "no-store"`, so the browser never answers with an old ETag. `readTurtle` and `updateDocument` set it; set it yourself on any other read, a `HEAD` for an ETag included
+- No ETag, no save: refuse and say why. From solid-kit-core 0.4.0, `writeIfMatch` and `updateDocument` do; only `writeIfMatch` can overwrite, when passed `overwrite: true`
 - Keep documents you read in memory only, never in localStorage or sessionStorage
 - Call `forgetReads()` whenever the session ends: sign-out, Switch WebID, and "Sign in again" on an error screen
 - Offer both when a module needs both, named apart, as `src/lib/acl.ts` does: `readAccess` (show), `getAccess` (base of a write)
