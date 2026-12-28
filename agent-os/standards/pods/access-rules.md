@@ -26,7 +26,8 @@ Why: it wrote folder grants without `acl:default`, so files inside did not get t
 `setAgentAccess`, `setPublicAccess` and `setAuthenticatedAccess` do not copy inherited grants. On an item without its own `.acl` they write only the owner and the new grant. If the others must stay, the caller copies them first:
 
 1. Find the nearest folder above that has its own `.acl`, read it with `getAccess`, and take what it passes on (`inherits`)
-2. Add the new grant, and write it all at once with `setAccess`
+2. If that `.acl` holds a rule the app does not understand (`unknown` is not empty), refuse and write nothing: `setAccess` checks only the item's own rules, so the copy would drop it unseen
+3. Add the new grant, and write it all at once with `setAccess`
 
 **Exceptions, when the owner asks for them**
 
