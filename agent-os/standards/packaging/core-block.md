@@ -1,6 +1,6 @@
 # Packaging a Core Block
 
-Code may move into solid-kit-core when it follows the Solid spec or server **and** at least two apps already use it. That makes it a candidate: blocks move one at a time, on the product lead's decision. Until then the apps keep their own copy, as solid-backoffice and mom-home do with `acl.ts`, `read.ts` and `conditional.ts`. Look, words, screens and deploy files stay in the app.
+Code may move into solid-kit-core when it follows the Solid spec or server **and** at least two apps already use it. That makes it a candidate: blocks move one at a time, on the product lead's decision. Until then the apps keep their own copy, as solid-backoffice and mom-home do with `acl.ts`. Core has `conditional.ts` from 0.4.0 and `read.ts` from 0.5.0; an app keeps its own copy of these until it moves. Look, words, screens and deploy files stay in the app.
 
 Why: copied sign-in code drifted, each copy with fixes the others lacked. Protocol code must change the same way everywhere, so one fix reaches every app by a version bump.
 
@@ -25,7 +25,7 @@ Why: copied sign-in code drifted, each copy with fixes the others lacked. Protoc
 - Apps pin the release asset, never a branch:
 
 ```json
-"solid-kit-core": "https://github.com/nicolasdb/solid-kit-core/releases/download/v0.3.2/solid-kit-core-0.3.2.tgz"
+"solid-kit-core": "https://github.com/nicolasdb/solid-kit-core/releases/download/v0.5.0/solid-kit-core-0.5.0.tgz"
 ```
 
 - Unit tests don't cover real sign-in: a version is validated once one app has run its own `docs/manual-tests.md`

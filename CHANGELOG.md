@@ -3,6 +3,32 @@
 Versions follow semver: a patch never changes what an app calls; a minor adds;
 a major changes or removes something, and says here what an app has to do.
 
+## 0.5.0
+
+Adds only: nothing an app already calls from this package changes.
+
+- `createReader({ fetch })` returns `readTurtle` and `forgetReads`: read a
+  document to show it, without downloading it again when the server says it has
+  not changed. `fetch` is the app's authenticated fetch and is required: there
+  is no fallback to the global one.
+- Types `Reader`, `ReaderOptions`.
+
+An app that moves from its own copy of `read.ts` will notice:
+
+- **Folders are downloaded in full every time.** Their lists now show the
+  current dates and sizes after a file in them was edited; before, they could
+  show the old ones until a reload. The cost is a little more data each time a
+  folder is opened. A test that expects a 304 for a folder has to change.
+- **Headers are current.** When a document has not changed, the response
+  carries the headers of the server's latest answer, so `WAC-Allow` says what
+  the person may do now. Before, it said what they could do at the first read.
+  The headers that describe the text (its type, length, encoding, ETag) stay
+  those it came with.
+- **Nothing is kept after `forgetReads()`**, not even from a read that was
+  still under way. That read still answers its caller.
+- The functions come from `createReader`, so the app keeps a short
+  `src/lib/read.ts` (in the README) and its imports stay as they are.
+
 ## 0.4.0
 
 Adds only: nothing an app already calls from this package changes.
