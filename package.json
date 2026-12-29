@@ -1,7 +1,7 @@
 {
   "name": "solid-kit-core",
-  "version": "0.5.0",
-  "description": "The protocol code Solid apps share, as a versioned package: sign-in with any provider, switching WebID, remembered identities, conditional document writes, revalidated reads for display.",
+  "version": "0.6.0",
+  "description": "The protocol code Solid apps share, as a versioned package: sign-in with any provider, switching WebID, remembered identities, conditional document writes, revalidated reads for display, a line while a save is under way.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
