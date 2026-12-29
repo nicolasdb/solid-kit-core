@@ -2,8 +2,9 @@
 
 Protocol code that Solid apps share as a versioned package rather than copy:
 sign-in with any provider (an issuer URL or a WebID), switching WebID, the
-identities remembered on this browser, and saving a pod document only if
-nobody changed it meanwhile.
+identities remembered on this browser, saving a pod document only if nobody
+changed it meanwhile, and reading documents to show them without downloading
+again what has not changed.
 
 Why a package, and why only this: code that changes when the spec or the
 server changes, identically for every app, lives here. The look, the screens
@@ -14,7 +15,7 @@ and the deploy files stay in each app, because they are meant to differ.
 Apps depend on the release asset, pinned by version (like an image tag):
 
 ```sh
-npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.4.0/solid-kit-core-0.4.0.tgz
+npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.5.0/solid-kit-core-0.5.0.tgz
 npm install @inrupt/solid-client@^3 @inrupt/solid-client-authn-browser@^5   # peer dependencies
 ```
 
@@ -294,6 +295,70 @@ Not covered:
   reads as none, and saving is refused. A weak ETag (`W/"…"`) is sent as it is,
   but never matches under HTTP's rules for `If-Match`: expect a 412.
 
+## Reading to show, without downloading twice
+
+`createReader` reads Turtle for the screen. It keeps each document it read in
+memory, and on the next read asks the server whether that copy still holds
+(`If-None-Match`). If it does, the server answers 304 without the text, and
+the app gets the kept one. The server is asked every time, and the copy is
+used only when the server says it still holds: not for a document that was
+deleted, or that this person may no longer read.
+
+Keep the app's `src/lib/read.ts` as a short file on top of the app's
+`src/lib/auth.ts` (above), so its imports from `"./read"` and its
+`vi.mock("./auth")` keep working:
+
+```ts
+import { createReader } from "solid-kit-core";
+import { authFetch } from "./auth";
+
+export const { readTurtle, forgetReads } = createReader({
+  fetch: (input, init) => authFetch(input, init), // looked up at each call
+});
+```
+
+`fetch` is required (`ReaderOptions`), and `createReader` throws without it:
+the global fetch would send requests without the person's session. Each
+`Reader` has its own copies.
+
+| Function | |
+|---|---|
+| `readTurtle(url)` | Resolves a `Response`, as `fetch` does: check `ok` before using the text. An unchanged document is a 200 with the kept text and the server's current headers, so `WAC-Allow` says what the person may do now. |
+| `forgetReads()` | Drops every copy. A read still under way answers its caller, but nothing of it is kept. |
+
+```ts
+const res = await readTurtle(url);
+if (res.ok) show(await res.text()); // show: the app's own
+```
+
+Call `forgetReads()` whenever the session ends: at sign-out, when switching
+WebID, and on "Sign in again" on an error screen.
+
+- **Folders are downloaded in full every time.** An address whose path ends in
+  `/` is never kept: Community Solid Server answers 304 for a folder after a
+  file in it was edited, and the list would show the old date and size.
+- **At most 500 documents** are kept; the one not read for longest goes first.
+  A document without an ETag is not kept.
+- **Memory only.** Nothing is written to the browser's storage, and a reload
+  starts empty.
+
+Not covered:
+
+- **Writing.** Never start a write from what `readTurtle` returned: it could
+  erase someone else's change. To change a document, use `updateDocument`,
+  which reads it again.
+- **Fewer requests.** Only the download is saved: a read on someone else's pod
+  still reaches their access log.
+- **`response.url`.** It is empty for a document that is kept, from the first
+  read on. Use the address the app asked for.
+- **Forgetting by itself.** Signing out does not call `forgetReads()`; the app
+  does.
+- **A provider whose CORS refuses `If-None-Match`.** The read still works, but
+  each repeat read costs two requests.
+- **A folder asked for without its final `/`.** If a server redirects to the
+  folder, it is treated as a document, and its list can show old dates and
+  sizes.
+
 ## Storage keys
 
 What core keeps, and nothing more (the session itself is in the Inrupt
@@ -313,10 +378,13 @@ drops writes: none of these is what the session depends on.
 
 Unit tests pin the issuer messages, the Client ID Document rules, the storage
 key, the order of a switch, which switch is silent and what follows its
-answer, the remembered identities, and when a document is saved, retried or
-refused (against a stand-in for `fetch`, not a real server). Signing in against
-a real provider is not covered: each app's `docs/manual-tests.md` is, and a
-version is not validated until that has been run in one app.
+answer, the remembered identities, when a document is saved, retried or
+refused, and what a read keeps, hands back and forgets (the last two against a
+stand-in for `fetch`, not a real server). Real browsers, with their CORS and
+cache, are not covered, and `readTurtle` relies on how Community Solid Server
+answers: other servers were not tried. Signing in against a real provider is
+not covered either: each app's `docs/manual-tests.md` is for that, and a
+version is not validated until it has been run in one app.
 
 ## Develop
 

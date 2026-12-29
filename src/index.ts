@@ -29,3 +29,4 @@ export {
   type DocumentSnapshot,
   type WriteOptions,
 } from "./conditional.js";
+export { createReader, type Reader, type ReaderOptions } from "./read.js";

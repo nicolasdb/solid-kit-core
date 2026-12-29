@@ -1,6 +1,6 @@
 # Display Reads vs Write Reads
 
-Use `readTurtle` (`src/lib/read.ts`) to show things. To change a document, use `updateDocument` (`src/lib/conditional.ts`), which reads it again. Both files are in solid-backoffice and mom-home.
+Use `readTurtle` (`src/lib/read.ts`) to show things. To change a document, use `updateDocument` (`src/lib/conditional.ts`), which reads it again. Both files are in solid-backoffice and mom-home. From solid-kit-core 0.5.0, `readTurtle` comes from the package (`createReader`); an app keeps its own copy until it moves.
 
 ```ts
 const res = await readTurtle(url);           // to show
@@ -11,6 +11,7 @@ Why: people, agents and other apps write to the same pod, so a kept copy can be 
 
 - `readTurtle` keeps ETag and body, and sends `If-None-Match` once it has a copy; a 304 returns the kept body
 - Never skip the request because a copy exists
+- Never keep a folder (path ending in `/`): a server can answer 304 after a file in it was edited, and the list shows old dates and sizes. The package's `readTurtle` downloads folders in full
 - **Worst mistake:** writing from a kept copy or from what the screen holds, with nothing to detect a change. It erases someone else's change with no error
 - Both kinds of read use `cache: "no-store"`, so the browser never answers with an old ETag. `readTurtle` and `updateDocument` set it; set it yourself on any other read, a `HEAD` for an ETag included
 - No ETag, no save: refuse and say why. From solid-kit-core 0.4.0, `writeIfMatch` and `updateDocument` do; only `writeIfMatch` can overwrite, when passed `overwrite: true`
