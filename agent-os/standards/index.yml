@@ -1,0 +1,13 @@
+# Agent OS Standards Index
+
+packaging:
+  core-block:
+    description: What belongs in solid-kit-core, how a block is built, and how it is released and pinned
+
+pods:
+  access-rules:
+    description: Reading and writing WAC .acl files without losing grants or locking the owner out
+  display-reads:
+    description: readTurtle for showing, a fresh read for writing, and what to forget at sign-out
+  write-order:
+    description: Order of multi-step pod writes, and what to do when one fails halfway
