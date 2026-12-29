@@ -1,20 +1,20 @@
 # solid-kit-core
 
-The protocol-shaped part of solid-kit, shared as a versioned package rather
-than copied: Solid sign-in with any provider (an issuer URL or a WebID),
-switching WebID, and the identities remembered on this browser.
+Protocol code that Solid apps share as a versioned package rather than copy:
+sign-in with any provider (an issuer URL or a WebID), switching WebID, the
+identities remembered on this browser, and saving a pod document only if
+nobody changed it meanwhile.
 
-Why a package, and why only this: solid-kit ADR 015 (it supersedes ADR 004,
-"the kit is copied"). Code that changes when the spec or the server changes,
-identically for every app, lives here. The look, the screens and the deploy
-files stay copied from the kit, because they are meant to differ per app.
+Why a package, and why only this: code that changes when the spec or the
+server changes, identically for every app, lives here. The look, the screens
+and the deploy files stay in each app, because they are meant to differ.
 
 ## Use it
 
 Apps depend on the release asset, pinned by version (like an image tag):
 
 ```sh
-npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.3.2/solid-kit-core-0.3.2.tgz
+npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.4.0/solid-kit-core-0.4.0.tgz
 npm install @inrupt/solid-client@^3 @inrupt/solid-client-authn-browser@^5   # peer dependencies
 ```
 
@@ -173,8 +173,8 @@ switchTo(target: string | SwitchTarget): Promise<void>
     last chosen at that provider, not the one asked for.
   - **Every sign-in for a known WebID sends it as `login_hint`** (since
     0.3.2): a provider that reads it may preselect that WebID on its page
-    (solid-css-overlay does, among the account's own WebIDs; solid-kit ADR
-    016). It never grants anything by itself; others ignore it.
+    (solid-css-overlay does, among the account's own WebIDs). It never
+    grants anything by itself; others ignore it.
   - **An issuer that last gave this app another WebID** (a provider where
     one person has several, e.g. Community Solid Server's WebID picker): a
     normal sign-in, for the same reason. Since 0.3.1; before, the silent try
@@ -199,6 +199,101 @@ When a silent switch fails, Inrupt still emits `EVENTS.ERROR` on the
 session: an app that shows a message on that event should not show it when
 `completeLogin` resolves `redirecting`.
 
+## Saving without erasing someone else's change
+
+People, agents and other apps write to the same pod. `createConditional`
+reads a document with its version tag (ETag) and saves it with `If-Match`, so
+the server refuses the save when the document changed in between.
+
+Keep the app's `src/lib/conditional.ts` as a short file on top of the app's
+`src/lib/auth.ts` (above), so every import from `"./conditional"` in the app
+keeps working:
+
+```ts
+import { createConditional } from "solid-kit-core";
+import { authFetch } from "./auth";
+
+export type { ConditionalError, DocumentSnapshot, WriteOptions } from "solid-kit-core";
+
+export const { readWithEtag, writeIfMatch, updateDocument } = createConditional({
+  // Looked up at each call, so a test whose vi.mock("./auth") has no authFetch still loads.
+  fetch: (input, init) => authFetch(input, init),
+});
+```
+
+`fetch` is required, and `createConditional` throws without it: the global
+fetch would send requests without the person's session.
+
+| Function | |
+|---|---|
+| `readWithEtag(url)` | Resolves `{ text, etag }` (a `DocumentSnapshot`), past the browser's cache. `etag` is `null` when the server gave none. |
+| `writeIfMatch(url, text, etag, contentType?, { overwrite }?)` | One `PUT`, with `If-Match: <etag>`. `contentType` defaults to `text/turtle`. Without an ETag (null, empty or `*`, which means "any version") it sends nothing and throws `no-etag`. |
+| `updateDocument(url, transform, contentType?)` | Reads, calls `transform(text)`, saves what it returns. If the document changed in between (412), it does all of that once more on the new text, then gives up. `transform` may run twice, so it must only compute; it returns `null` to give up without saving. |
+
+To change part of a document, use `updateDocument`:
+
+```ts
+await updateDocument(url, (text) => text.replace("draft", "published"));
+```
+
+For a file that is not Turtle, pass its type as `contentType`, to
+`writeIfMatch` and `updateDocument` alike. Otherwise it is sent, and stored by
+the server, as `text/turtle`.
+
+To save what an editor holds, keep the ETag of the read that filled it:
+
+```ts
+const { text, etag } = await readWithEtag(url); // fill the editor with text
+await writeIfMatch(url, edited, etag);          // edited: what the person typed
+```
+
+A save changes the ETag, so a second save with the old one gets a 412 caused
+by the app's own first save. After each save, read again, and before saving
+again compare that text with what was saved: if it differs, someone else
+changed the document, and taking only the new ETag could erase their change.
+
+**No ETag, no save.** Without one, nobody can tell whether the document
+changed, so the save is refused and the error says why. An app that wants to
+replace whatever is there has to ask for it:
+
+```ts
+await writeIfMatch(url, text, null, "text/turtle", { overwrite: true });
+```
+
+`overwrite` counts only when there is no ETag: with one, `If-Match` is always
+sent. `updateDocument` has no such option.
+
+What these functions refuse or see fail is a `ConditionalError`: an `Error`
+with a `code`, and the HTTP `status` when there is one.
+
+| `code` | `status` | When |
+|---|---|---|
+| `no-etag` | – | There was no ETag: nothing was saved. |
+| `read-failed` | the server's | The read was refused, e.g. 404: `updateDocument` does not create documents. |
+| `write-failed` | the server's | The save was refused. From `writeIfMatch`, 412 means the document changed since the ETag. |
+| `conflict` | 412 | `updateDocument` only: the document changed again during the second try. Nothing was saved. |
+| `not-found` | – | `updateDocument` only: `transform` returned `null`. Nothing was saved. |
+
+An error thrown by `fetch` itself (no network) or by `transform` comes through
+as it is, without these codes. After a `PUT` that got no answer, the save may
+or may not have happened: read again to know.
+
+Not covered:
+
+- **Creating a document.** The app sends its own `PUT` with
+  `If-None-Match: *`, which fails if the file exists. `overwrite: true` is not
+  a safe way to create: it replaces a file someone else just made.
+- **Merging.** `updateDocument` runs `transform` again on the newer text; it
+  does not compare the two versions.
+- **A server that ignores `If-Match`.** The check is the server's.
+- **A redirect in answer to a save.** When a login gateway or proxy answers
+  the `PUT` with a 303, `fetch` follows it with a `GET`: if that succeeds, the
+  save looks done when nothing was saved.
+- **ETags the app cannot use.** On another origin, a browser shows the ETag
+  only if the server lists it in `Access-Control-Expose-Headers`; otherwise it
+  reads as none, and saving is refused. A weak ETag (`W/"…"`) is sent as it is,
+  but never matches under HTTP's rules for `If-Match`: expect a 412.
+
 ## Storage keys
 
 What core keeps, and nothing more (the session itself is in the Inrupt
@@ -218,8 +313,9 @@ drops writes: none of these is what the session depends on.
 
 Unit tests pin the issuer messages, the Client ID Document rules, the storage
 key, the order of a switch, which switch is silent and what follows its
-answer, and the remembered identities. Signing in against a
-real provider is not covered: each app's `docs/manual-tests.md` is, and a
+answer, the remembered identities, and when a document is saved, retried or
+refused (against a stand-in for `fetch`, not a real server). Signing in against
+a real provider is not covered: each app's `docs/manual-tests.md` is, and a
 version is not validated until that has been run in one app.
 
 ## Develop
