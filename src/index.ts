@@ -30,3 +30,12 @@ export {
   type WriteOptions,
 } from "./conditional.js";
 export { createReader, type Reader, type ReaderOptions } from "./read.js";
+export {
+  waiting,
+  SolidWaiting,
+  defineSolidWaiting,
+  type Leaving,
+  type RunOptions,
+  type SolidWaitingWords,
+  type Waiting,
+} from "./waiting.js";

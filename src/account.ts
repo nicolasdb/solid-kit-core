@@ -9,6 +9,10 @@
  * it (an app has its own state to clear first). Forgetting a remembered WebID
  * is the one thing it does on its own, in the identities store it is given.
  *
+ * While an operation named with `waiting.run` runs, "Sign out" and every switch
+ * ask first (waiting.ts, `askToLeave`): the event comes only if the person
+ * chooses to go anyway. The app does nothing for it.
+ *
  * Signed out (no webId): an optional prompt ("On the map already?"), then the
  * WebIDs remembered on this browser if there are any (the same switch-list
  * rows as the signed-in menu, inline, not in a pop-up; picking one asks to
@@ -22,6 +26,7 @@
  * defineSolidAccount() once; calling it again is harmless.
  */
 import type { Identities, Identity } from "./identities.js";
+import { askToLeave, operationsRunning, type Leaving } from "./waiting.js";
 
 /** What a choice among the other WebIDs asks for. The backoffice's SwitchChoice, unchanged. */
 export type SwitchChoice = { kind: "identity"; identity: Identity } | { kind: "another" } | { kind: "provider" };
@@ -223,6 +228,28 @@ export class SolidAccount extends Base implements SolidAccountProps {
     this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true, cancelable: false }));
   }
 
+  /** Signing out or switching: said at once, or after the question while a named operation runs. */
+  #leave<K extends keyof SolidAccountEventMap>(how: Leaving, type: K, detail: SolidAccountEventMap[K]["detail"]): void {
+    // Signed out there is no account to leave.
+    if (!this.#webId || !operationsRunning()) return this.#emit(type, detail);
+    askToLeave(how, (go) => {
+      const account = this.#current();
+      // As after Escape in the menu. Not on "Sign out": an Enter meant for "Wait" as the work ends would press it.
+      account.close();
+      account.#menu()?.querySelector("summary")?.focus();
+      if (go) account.#emit(type, detail);
+    });
+  }
+
+  /** This element, or the one an app that redrew its header meanwhile put in its place: that one is listened to. */
+  #current(): SolidAccount {
+    if (this.isConnected) return this;
+    for (const node of document.querySelectorAll(this.localName)) {
+      if (node instanceof SolidAccount && node.webId === this.#webId) return node;
+    }
+    return this;
+  }
+
   #onClick(e: Event): void {
     const target = e.target as Element | null;
     if (!target?.closest) return;
@@ -235,14 +262,14 @@ export class SolidAccount extends Base implements SolidAccountProps {
       // Looked up again: another tab may have forgotten it since the list was drawn.
       const webId = pick.closest<HTMLElement>(".switch-row")?.dataset.webid;
       const identity = this.#identities?.list().find((i) => i.webId === webId);
-      if (identity) this.#emit("solid-account-switch", { kind: "identity", identity });
+      if (identity) this.#leave("switch", "solid-account-switch", { kind: "identity", identity });
       else this.#render();
       return;
     }
     const action = target.closest<HTMLElement>("[data-action]")?.dataset.action;
-    if (action === "another") this.#emit("solid-account-switch", { kind: "another" });
-    else if (action === "provider") this.#emit("solid-account-switch", { kind: "provider" });
-    else if (action === "signout") this.#emit("solid-account-signout", null);
+    if (action === "another") this.#leave("switch", "solid-account-switch", { kind: "another" });
+    else if (action === "provider") this.#leave("switch", "solid-account-switch", { kind: "provider" });
+    else if (action === "signout") this.#leave("signout", "solid-account-signout", null);
     else if (action === "forget-all") {
       // The rows drawn, so never the current WebID: it is signed in, and is remembered again at the next load.
       const rows = this.querySelectorAll<HTMLElement>(".switch-row");

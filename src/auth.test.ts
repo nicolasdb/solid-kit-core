@@ -47,6 +47,7 @@ vi.mock("@inrupt/solid-client", () => ({
 }));
 
 const { clientIdFor, createAuth, discoverOidcIssuer, redirectUrlFrom, restoredAddress, withLoginHint } = await import("./auth");
+const { defineSolidWaiting, waiting } = await import("./waiting");
 
 beforeEach(() => {
   mockGetSolidDataset.mockReset();
@@ -243,6 +244,151 @@ describe("createAuth", () => {
       throw new Error("storage blocked");
     };
     expect(await auth.completeLogin()).toEqual({ loggedIn: false, webId: null, offline: true, error: "storage blocked" });
+  });
+});
+
+describe("authFetch and logout, for what is being saved", () => {
+  const URL_ = "https://pod.example/x";
+  let n = 0;
+
+  /** An app whose next requests wait for the test. */
+  function held() {
+    const auth = createAuth({ sessionId: `waiting-${++n}`, clientName: "W" });
+    const answers: { ok: () => void; fail: () => void }[] = [];
+    const fake = auth.getSession() as unknown as FakeSession;
+    fake.fetchImpl = () =>
+      new Promise<Response>((resolve, reject) => {
+        answers.push({ ok: () => resolve(new Response(null)), fail: () => reject(new TypeError("Failed to fetch")) });
+      });
+    return { auth, fake, answers };
+  }
+  /** Whether closing the page now makes the browser ask. */
+  const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+  it.each(["PUT", "PATCH", "POST", "DELETE", "put"])("asks before leaving only while a %s is under way", async (method) => {
+    const { auth, answers } = held();
+    expect(asks()).toBe(false);
+
+    const answered = auth.authFetch(URL_, { method });
+    const rejected = auth.authFetch(URL_, { method });
+    expect(asks()).toBe(true);
+    answers[0].ok();
+    await answered;
+    expect(asks()).toBe(true); // the other one still runs
+    answers[1].fail();
+    await expect(rejected).rejects.toThrow("Failed to fetch");
+    expect(asks()).toBe(false);
+  });
+
+  it("does not ask for reads", async () => {
+    const { auth, answers } = held();
+    const reads = [
+      auth.authFetch(URL_),
+      auth.authFetch(new URL(URL_), {}),
+      auth.authFetch(new Request(URL_)),
+      ...["GET", "HEAD", "OPTIONS", "get"].map((method) => auth.authFetch(URL_, { method })),
+      auth.authFetch(new Request(URL_, { method: "PUT" }), { method: "GET" }), // init wins, as in fetch
+    ];
+    expect(asks()).toBe(false);
+    for (const answer of answers) answer.ok();
+    await Promise.all(reads);
+  });
+
+  it("takes the method from a Request", async () => {
+    const { auth, answers } = held();
+    const write = auth.authFetch(new Request(URL_, { method: "PUT" }));
+    expect(asks()).toBe(true);
+    answers[0].ok();
+    await write;
+    expect(asks()).toBe(false);
+  });
+
+  it("stops asking when the session's fetch throws at once", () => {
+    const { auth, fake } = held();
+    fake.fetchImpl = () => {
+      throw new Error("no session");
+    };
+    expect(() => auth.authFetch(URL_, { method: "PUT" })).toThrow("no session");
+    expect(asks()).toBe(false);
+  });
+
+  it("reaches a global fetch swapped for this one call, and hands back the session's own promise", async () => {
+    const { auth, fake } = held();
+    const answer = Promise.resolve(new Response("swapped"));
+    const swapped = vi.fn(() => answer);
+    fake.fetchImpl = ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a)) as unknown as typeof fake.fetchImpl;
+    const init = { method: "PUT" };
+
+    const real = globalThis.fetch;
+    globalThis.fetch = swapped;
+    const sent = auth.authFetch(URL_, init);
+    globalThis.fetch = real;
+
+    expect(swapped).toHaveBeenCalledExactlyOnceWith(URL_, init);
+    expect(sent).toBe(answer);
+    await sent;
+  });
+
+  it.each(["logout", "endAppSession"] as const)("%s clears a failure, and hides an operation that fails later", async (end) => {
+    defineSolidWaiting();
+    const line = document.createElement("solid-waiting");
+    line.words = { saving: "Saving", keepOpen: "Stay", slow: "Slow", close: "Close", running: "Still running.", wait: "Wait", signOutAnyway: "Sign out anyway", switchAnyway: "Switch anyway", failed: (label) => `${label} failed` };
+    document.body.append(line);
+    const { auth } = held();
+    let fail!: (err: Error) => void;
+
+    await waiting.run("a", "Moving a", () => Promise.reject(new Error("refused"))).catch(() => {});
+    const later = waiting.run("b", "Moving b", () => new Promise((_, reject) => { fail = reject; }));
+    await vi.waitFor(() => expect(line.textContent).toContain("Moving b"));
+    expect(line.textContent).toContain("Moving a failed");
+
+    await auth[end]();
+    expect(line.textContent).toBe("");
+    expect(asks()).toBe(true); // its work still runs
+
+    fail(new Error("refused"));
+    await expect(later).rejects.toThrow("refused");
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(line.textContent).toBe("");
+    expect(asks()).toBe(false);
+    line.remove();
+  });
+});
+
+describe("a sign-out during a save", () => {
+  it.each(["logout", "endAppSession"] as const)("%s: its writes show no line until somebody signs in, then saves do", async (end) => {
+    defineSolidWaiting();
+    const line = document.createElement("solid-waiting");
+    line.words = { saving: "Saving", keepOpen: "Stay", slow: "Slow", close: "Close", running: "Still running.", wait: "Wait", signOutAnyway: "Sign out anyway", switchAnyway: "Switch anyway", failed: (label) => `${label} failed` };
+    document.body.append(line);
+    const auth = createAuth({ sessionId: `cut-${end}`, clientName: "W" });
+    const fake = auth.getSession() as unknown as FakeSession;
+    const answers: (() => void)[] = [];
+    fake.fetchImpl = () => new Promise<Response>((resolve) => answers.push(() => resolve(new Response(null))));
+    const put = () => auth.authFetch("https://pod.example/x", { method: "PUT" });
+    const past = () => new Promise((resolve) => setTimeout(resolve, 450));
+
+    const sent = [put()];
+    await auth[end]();
+    sent.push(put()); // the same work goes on
+    await past();
+    expect(line.textContent).toBe("");
+
+    fake.handleIncomingRedirect = async () => ({ isLoggedIn: false });
+    await auth.completeLogin();
+    sent.push(put()); // still nobody
+    await past();
+    expect(line.textContent).toBe("");
+
+    fake.handleIncomingRedirect = async () => ({ isLoggedIn: true, webId: "https://pod.example/next#me" });
+    await auth.completeLogin();
+    sent.push(put());
+    await past();
+    expect(line.textContent).toContain("Saving");
+
+    line.remove();
+    for (const answer of answers) answer();
+    await Promise.all(sent);
   });
 });
 

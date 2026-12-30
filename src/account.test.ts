@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { defineSolidAccount, shortWebId, SolidAccount, type SwitchChoice } from "./account";
 import { createIdentities, type Identities } from "./identities";
+import { defineSolidWaiting, waiting } from "./waiting";
 
 /**
  * The element is pinned for what an app relies on: the markup its skin
@@ -393,5 +394,118 @@ describe("signed out, with WebIDs remembered on this browser", () => {
     expect([...account.querySelectorAll<HTMLElement>(".switch-row")].map((r) => r.dataset.webid)).toEqual([BOB, ANN]);
     account.webId = null;
     expect([...account.querySelectorAll<HTMLElement>(".switch-row")].map((r) => r.dataset.webid)).toEqual([ME, BOB, ANN]);
+  });
+});
+
+describe("leaving the account while a named operation runs", () => {
+  const question = () => document.querySelector<HTMLDialogElement>("dialog.waiting-leave");
+  const press = (selector: string) => question()!.querySelector<HTMLElement>(selector)!.click();
+  const BOB_KNOWN = { webId: BOB, issuer: "https://pod.example/", name: "Bob" };
+  const ways: [string, string, string, unknown][] = [
+    ["Sign out", '[data-action="signout"]', "solid-account-signout", null],
+    ["a remembered WebID", `[data-webid="${BOB}"] .switch-pick`, "solid-account-switch", { kind: "identity", identity: BOB_KNOWN }],
+    ["Another WebID…", '[data-action="another"]', "solid-account-switch", { kind: "another" }],
+    ["Another provider…", '[data-action="provider"]', "solid-account-switch", { kind: "provider" }],
+  ];
+  let end: () => Promise<void>;
+
+  beforeEach(async () => {
+    defineSolidWaiting();
+    document.createElement("solid-waiting").words = {
+      saving: "s", keepOpen: "k", slow: "s", close: "c", failed: () => "f",
+      running: "Something is still running.", wait: "Wait", signOutAnyway: "Sign out anyway", switchAnyway: "Switch anyway",
+    };
+    account = make({ webId: ME, name: "Atelier", identities: store });
+    menu().open = true;
+    let stop!: () => void;
+    const done = waiting.run("k", "Moving", () => new Promise<void>((resolve) => { stop = resolve; }), { running: "A move is still running." });
+    await Promise.resolve();
+    end = () => (stop(), done);
+  });
+  afterEach(() => end());
+
+  it.each(ways)("%s asks first, and says nothing until the person goes anyway", (_, selector, type, detail) => {
+    const seen = events(type);
+    const button = account.querySelector<HTMLElement>(selector)!;
+    button.focus();
+    button.click();
+    expect(question()!.querySelector(".waiting-leave-text")!.textContent).toBe("A move is still running.");
+    expect(question()!.querySelector(".waiting-leave-go")!.textContent).toBe(type === "solid-account-signout" ? "Sign out anyway" : "Switch anyway");
+    expect(seen).toHaveLength(0);
+    press(".waiting-leave-go");
+    expect(seen.map((e) => e.detail)).toEqual([detail]);
+  });
+
+  it.each(ways)("%s says nothing after Wait: the menu is closed, the focus on it", (_, selector, type) => {
+    const seen = events(type);
+    account.querySelector<HTMLElement>(selector)!.click();
+    press(".waiting-leave-wait");
+    expect(question()).toBeNull();
+    expect(seen).toHaveLength(0);
+    expect(menu().open).toBe(false);
+    expect(document.activeElement).toBe(account.querySelector("summary"));
+  });
+
+  it("says nothing when the work ends first; the next try asks nothing", async () => {
+    const seen = events("solid-account-signout");
+    const signOut = () => account.querySelector<HTMLElement>('[data-action="signout"]')!;
+    signOut().focus();
+    signOut().click();
+    await end();
+    expect(question()).toBeNull();
+    expect(seen).toHaveLength(0);
+    expect(document.activeElement).toBe(account.querySelector("summary"));
+    signOut().click();
+    expect(seen).toHaveLength(1);
+  });
+
+  it("closes the menu also where a pressed button does not take the focus", async () => {
+    account.querySelector<HTMLElement>('[data-action="signout"]')!.click();
+    await end();
+    expect(menu().open).toBe(false);
+  });
+
+  it("leaves the menu as it is when nothing runs", async () => {
+    await end();
+    const seen = events("solid-account-signout");
+    account.querySelector<HTMLElement>('[data-action="signout"]')!.click();
+    expect(seen).toHaveLength(1);
+    expect(menu().open).toBe(true);
+  });
+
+  it("keeps asking when the app draws its header again, and tells the new element", () => {
+    const old = vi.fn();
+    account.addEventListener("solid-account-signout", old);
+    account.querySelector<HTMLElement>('[data-action="signout"]')!.click();
+    account.remove();
+    account = make({ webId: ME, name: "Atelier", identities: store });
+    const now = vi.fn();
+    account.addEventListener("solid-account-signout", now);
+    expect(question()).not.toBeNull();
+    press(".waiting-leave-go");
+    expect([old.mock.calls.length, now.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it("tells the element that asked when no other took its place", () => {
+    const seen = vi.fn();
+    account.addEventListener("solid-account-signout", seen);
+    account.querySelector<HTMLElement>('[data-action="signout"]')!.click();
+    account.remove();
+    make({ webId: BOB }); // somebody else's
+    press(".waiting-leave-go");
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing to sign in, to forget a WebID, or signed out", () => {
+    const forgets = events("solid-account-forget");
+    account.querySelector<HTMLElement>(`[data-webid="${ANN}"] .switch-forget`)!.click();
+    expect(forgets).toHaveLength(1);
+    account.webId = null;
+    const signins = events("solid-account-signin");
+    const switches = events("solid-account-switch");
+    account.querySelector<HTMLElement>(".account-signin")!.click();
+    account.querySelector<HTMLElement>(`[data-webid="${BOB}"] .switch-pick`)!.click();
+    expect(question()).toBeNull();
+    expect([signins.length, switches.length]).toEqual([1, 1]);
   });
 });

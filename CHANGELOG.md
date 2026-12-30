@@ -3,6 +3,36 @@
 Versions follow semver: a patch never changes what an app calls; a minor adds;
 a major changes or removes something, and says here what an app has to do.
 
+## 0.6.0
+
+Nothing an app calls changes, but **upgrading changes what people see, without
+any app code**: while `authFetch` is writing (any method but GET, HEAD,
+OPTIONS), the browser asks "leave this page?" before it is closed or reloaded.
+This includes the app itself leaving the page, e.g. to sign in, while a write is
+still under way. It also asks while a `waiting.run` operation (below) runs, and
+never otherwise, nor about work the person just chose to leave (next).
+
+**`<solid-account>` asks before "Sign out" and before a switch** while a
+`waiting.run` operation runs: its event then comes only if the person chooses to
+go anyway. An app that names no operation sees no change. `logout` itself never
+asks and does not leave the page: what is being saved then goes on without the
+session and can stop half way, and `<solid-waiting>` (below) shows nothing of it.
+
+- `<solid-waiting>` (`defineSolidWaiting`, `SolidWaiting`): one line, placed
+  once by the app, that shows a save lasting more than 400 ms. No CSS and no
+  default words: the app gives both.
+- `waiting.run(key, label, work)`: names a long operation, shows its steps until
+  it ends, runs it once at a time per key, and keeps its failure on screen until
+  the person closes it or the same key runs again. A fourth argument,
+  `{ running }`, is what the question above says of it.
+- `waiting.mayLeave("signout" | "switch")`: the same question, for an app that
+  signs out or switches from a button of its own.
+- `logout` and `endAppSession` also clear the line.
+- A write through `authFetch` that fails and that the app never handles no
+  longer reaches an `unhandledrejection` listener. One the app awaits or
+  catches is unchanged.
+- Types `Waiting`, `SolidWaitingWords`, `RunOptions`, `Leaving`.
+
 ## 0.5.0
 
 Adds only: nothing an app already calls from this package changes.

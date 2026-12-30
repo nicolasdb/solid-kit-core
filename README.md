@@ -3,8 +3,8 @@
 Protocol code that Solid apps share as a versioned package rather than copy:
 sign-in with any provider (an issuer URL or a WebID), switching WebID, the
 identities remembered on this browser, saving a pod document only if nobody
-changed it meanwhile, and reading documents to show them without downloading
-again what has not changed.
+changed it meanwhile, reading documents to show them without downloading
+again what has not changed, and showing that a save is under way.
 
 Why a package, and why only this: code that changes when the spec or the
 server changes, identically for every app, lives here. The look, the screens
@@ -15,7 +15,7 @@ and the deploy files stay in each app, because they are meant to differ.
 Apps depend on the release asset, pinned by version (like an image tag):
 
 ```sh
-npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.5.0/solid-kit-core-0.5.0.tgz
+npm install https://github.com/nicolasdb/solid-kit-core/releases/download/v0.6.0/solid-kit-core-0.6.0.tgz
 npm install @inrupt/solid-client@^3 @inrupt/solid-client-authn-browser@^5   # peer dependencies
 ```
 
@@ -116,6 +116,10 @@ Events bubble and are composed, none can be cancelled. The element never
 signs anyone in or out: it says what was chosen, and the app does it, since
 it has its own state to clear first. Forgetting a remembered WebID is the
 one thing it does itself, in the store it was given.
+
+While an operation named with `waiting.run` is running, "Sign out" and every
+switch ask first, and the event comes only if the person chooses to go anyway:
+see "Asking before the account is left" below.
 
 | Event | `detail` | When |
 |---|---|---|
@@ -359,6 +363,135 @@ Not covered:
   folder, it is treated as a document, and its list can show old dates and
   sizes.
 
+## Showing that a save is under way
+
+A save that lasts looks like an app that is stuck, and people then reload or
+close the page and leave things half done. Four parts, all in memory:
+
+**The browser asks before the page closes** while `authFetch` is writing (any
+method but GET, HEAD and OPTIONS) or a named operation runs. The app does
+nothing for it, and the words are the browser's.
+
+**`<solid-waiting>` shows a line** when a save lasts. Place it once, outside
+whatever the app redraws, so it stays when the person goes to another screen:
+
+```ts
+import { defineSolidWaiting, type SolidWaiting } from "solid-kit-core";
+
+defineSolidWaiting(); // or defineSolidWaiting("my-waiting") for another tag
+const line = document.createElement("solid-waiting") as SolidWaiting;
+line.words = {
+  saving: "Saving…",
+  keepOpen: "Don't close this page.",
+  slow: "Still working. Your pod is slow to answer.",
+  close: "Close",
+  running: "Something is still running.",
+  wait: "Wait",
+  signOutAnyway: "Sign out anyway",
+  switchAnyway: "Switch anyway",
+  failed: (label, err) => `${label}: ${describePodError(err)}`, // describePodError: the app's own
+};
+document.body.append(line);
+```
+
+`words` (`SolidWaitingWords`) has no defaults: setting it with one missing
+throws. Set it before anything is saved: while a named operation runs and no words
+were ever set, the question below cannot be asked, and leaving is refused with an
+error.
+
+**`waiting.run(key, label, work)` names a long operation**, so the line can say
+more than "Saving…":
+
+```ts
+import { waiting } from "solid-kit-core";
+
+await waiting.run(`move:${from}`, `Moving ${name}`, async (step) => {
+  await move(from, to, (done, total) => step(`Copying ${done} of ${total}…`)); // move: the app's own
+}, { running: "A move is still running." });
+```
+
+It resolves or rejects as `work` does, with the same error, so the screen's own
+error handling stays as it is. While `key` is running, a second call returns
+the same promise and does not run its `work`. Give everything that can be tried
+again for one thing the same key: a new run takes away the failure of the last.
+
+**Asking before the account is left.** Signing out, or switching WebID, ends the
+session a named operation works with, and it can stop half way. So while one
+runs, `<solid-account>` asks first: `running` from the options of `run`
+(`RunOptions`; without it, `words.running`), then `wait` and `signOutAnyway` or
+`switchAnyway`. The app does nothing for it. From a button of the app's own:
+
+```ts
+if (await waiting.mayLeave("signout")) await auth.logout(); // or "switch", before switchTo
+```
+
+`mayLeave` resolves `true` at once when no named operation runs. `logout`,
+`switchTo` and `endAppSession` themselves never ask.
+
+- **Waiting is the default.** It has the focus, and Escape, or the dialog closed
+  in any other way, means the same: nothing happens, and nothing is said to the
+  app.
+- **"Anyway" is the answer for the browser too.** It does not ask "leave this
+  page?" about the work the person chose to leave, so a switch can go to the
+  provider. A named operation started after that choice counts as usual. A save
+  without a name counts again once that work has ended, or somebody has signed
+  in: until then core cannot tell it from that work's own.
+- **When the work ends, the question goes, and the person is still signed in:**
+  they choose again, without a question this time. If the work failed, its
+  failure is then in view.
+- **Several operations:** each different sentence is said once, and goes as its
+  operations end.
+- **A redraw does not close it.** It is a modal `<dialog>` at the end of
+  `<body>`, above everything else. A `<solid-account>` the app drew again
+  meanwhile gets the event.
+
+What the line shows:
+
+| | |
+|---|---|
+| The first 400 ms | Nothing. |
+| Writes nobody named | `saving`, until 1 s has passed without a write. After a sign-out that cut work off: see below. |
+| A named operation (`Waiting`) | Its label, the latest `step(text)` and `keepOpen`, until `work` ends, also while nothing is being written. `saving` is not shown meanwhile. |
+| After 10 s | `slow` as well. |
+| A named operation that failed | `failed(label, error)` and a button, until the person closes it or `key` runs again. `logout` and `endAppSession` take it away too, and hide the operations still running (labels can name files of the account that left), without stopping them: see below. |
+
+The package ships **no CSS**; the app's skin styles these class names:
+
+| Class | |
+|---|---|
+| `waiting-running` | Holds the lines. Always there, empty when nothing is shown: style `waiting-line`, not this, and never hide it, or a screen reader may miss what is added. |
+| `waiting-line` | One wait. In it `waiting-label`, `waiting-step`, `waiting-keep`, `waiting-slow`. |
+| `waiting-failures` | Holds the failures, on the same terms. |
+| `waiting-failure` | One failure. In it `waiting-reason` and the button, `waiting-close`. |
+| `waiting-leave` | The question before the account is left, a `<dialog>`. In it `waiting-leave-text`, and `waiting-leave-choices` with two buttons, `waiting-leave-wait` and `waiting-leave-go`. |
+
+It is written so that a screen reader announces a line once, the slow sentence
+once and a failure as an alert, but not every step. The focus stays where it is, except for the question, which
+takes it and gives it back.
+
+Not covered:
+
+- **Undo, retry, cancel, or a time limit.** A write that got no answer may have
+  landed: read again to know.
+- **A write without a name that fails.** Core does not know what it was for: the
+  screen that made it says so.
+- **Anything after a reload.** An operation cut short is not finished later.
+- **Requests that do not go through `authFetch`**, such as an upload by
+  `XMLHttpRequest`. Reads alone never show the line.
+- **A sure warning.** Browsers ask only once the person has used the page, and
+  some, on phones above all, may not ask. It also appears when the app itself
+  leaves the page while something is being saved, e.g. to sign in, unless the
+  person just chose to leave that work ("switch anyway").
+- **Signing out while something without a name is being saved.** Nothing asks:
+  `logout` does not leave the page, and the question above is for named
+  operations.
+- **Work left behind.** After "sign out anyway", or a `logout` that asked
+  nothing, it is not stopped: it goes on without the session and can stop half
+  way, and the line shows nothing of it. In the second case the browser still
+  asks before the page closes, as nobody was asked before.
+  As core cannot tell whose write is whose, `saving` then stays away until
+  `completeLogin` finds somebody signed in (or the page is loaded again).
+
 ## Storage keys
 
 What core keeps, and nothing more (the session itself is in the Inrupt
@@ -379,10 +512,11 @@ drops writes: none of these is what the session depends on.
 Unit tests pin the issuer messages, the Client ID Document rules, the storage
 key, the order of a switch, which switch is silent and what follows its
 answer, the remembered identities, when a document is saved, retried or
-refused, and what a read keeps, hands back and forgets (the last two against a
-stand-in for `fetch`, not a real server). Real browsers, with their CORS and
-cache, are not covered, and `readTurtle` relies on how Community Solid Server
-answers: other servers were not tried. Signing in against a real provider is
+refused, what a read keeps, hands back and forgets, and what is shown while
+something is being saved (the last three against a stand-in for `fetch`, not a
+real server). Real browsers, with their CORS, cache and question before
+leaving, and real screen readers are not covered, and `readTurtle` relies on
+how Community Solid Server answers: other servers were not tried. Signing in against a real provider is
 not covered either: each app's `docs/manual-tests.md` is for that, and a
 version is not validated until it has been run in one app.
 

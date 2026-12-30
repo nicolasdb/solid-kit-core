@@ -19,6 +19,7 @@
  */
 import { EVENTS, Session } from "@inrupt/solid-client-authn-browser";
 import { getSolidDataset, getThing, getUrl } from "@inrupt/solid-client";
+import { countWrite, forgetOperations, sessionStarted } from "./waiting.js";
 
 const OIDC_ISSUER_PREDICATE = "http://www.w3.org/ns/solid/terms#oidcIssuer";
 
@@ -297,7 +298,14 @@ export interface Auth {
    * not survive): a normal sign-in, as the string form.
    */
   switchTo(target: string | SwitchTarget): Promise<void>;
-  /** Signs out, at the provider too. */
+  /**
+   * Signs out of this app, without leaving the page: Inrupt goes to the
+   * provider's end_session only when asked to (`logoutType: "idp"`).
+   *
+   * Here and in `endAppSession`, `<solid-waiting>` drops all it shows. What is
+   * still being saved is not stopped: it goes on without the session, can stop
+   * half way, and nothing of it is shown.
+   */
   logout(): Promise<void>;
   /**
    * Ends this app's session only: no redirect to the provider's end_session,
@@ -310,6 +318,10 @@ export interface Auth {
    * rather than capturing `session.fetch` at creation: the bound fetch changes
    * when the session logs in, and a captured reference would keep sending
    * unauthenticated requests forever.
+   *
+   * A request that writes (any method but GET, HEAD, OPTIONS) is counted while
+   * it is under way: the browser then asks before the page closes, and
+   * `<solid-waiting>` can show it (waiting.ts).
    */
   authFetch: typeof globalThis.fetch;
 }
@@ -418,6 +430,7 @@ export function createAuth(options: AuthOptions): Auth {
   }
 
   async function endAppSession(): Promise<void> {
+    forgetOperations();
     store.set(local, issuerKey, null);
     await session.logout({ logoutType: "app" });
   }
@@ -535,18 +548,23 @@ export function createAuth(options: AuthOptions): Auth {
         return { loggedIn: false, webId: null, error: failed.message };
       }
 
-      if (webId) return { loggedIn: true, webId };
+      if (webId) {
+        sessionStarted();
+        return { loggedIn: true, webId };
+      }
       store.set(local, issuerKey, null);
       return { loggedIn: false, webId: null };
     },
     loginWithIdentifier,
     switchTo,
     async logout() {
+      forgetOperations();
       store.set(local, issuerKey, null);
       await session.logout();
     },
     endAppSession,
     getSession: () => session,
-    authFetch: (input, init) => session.fetch(input as RequestInfo, init),
+    // No await before session.fetch: an app may swap the global fetch for this one call.
+    authFetch: (input, init) => countWrite(() => session.fetch(input as RequestInfo, init), input, init),
   };
 }
